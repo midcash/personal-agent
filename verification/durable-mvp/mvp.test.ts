@@ -765,15 +765,27 @@ describe('durable-mvp', () => {
 
     // Note >4000 chars persisted intact via store/tool path without 4000-char cap.
     const store = openPersonalStore(path.join(tempDir, 'personal.sqlite'));
+    let expectedLongNote = '';
     try {
-      const longNote = '长笔记'.repeat(1600);
-      assert.ok(longNote.length > 4000);
-      store.saveNote(longNote, 'manual-long-note');
+      expectedLongNote = '长笔记'.repeat(1600);
+      assert.ok(expectedLongNote.length > 4000);
+      store.saveNote(expectedLongNote, 'manual-long-note');
     } finally {
       store.close();
     }
     const afterNote = await host.wait();
     assert.ok(afterNote.note.length > 4000);
+
+    // read_note returns the full >4000-char note, while save_note returns a short acknowledgement.
+    await host.prompt('/read-note', 'read-long-note-1');
+    const afterRead = await host.wait();
+    assert.ok(afterRead.messages.at(-1)?.text.includes(expectedLongNote));
+
+    await host.prompt('/note 短确认检查', 'short-ack-note-1');
+    const afterShortSave = await host.wait();
+    const saveToolResult = afterShortSave.messages.findLast(m => m.role === 'toolResult');
+    assert.ok(saveToolResult?.text.includes('共 5 字'));
+    assert.ok(!saveToolResult?.text.includes('短确认检查'));
   });
 
   test('multi-conversation isolates transcripts while sharing calendar and note, and survives session.sqlite deletion', async () => {
@@ -789,8 +801,9 @@ describe('durable-mvp', () => {
     );
     assert.equal(conv1State.conversations.length, 1);
 
-    const created = await host.call<{id: number; title: string}>('/conversations', {title: '第二个对话'});
+    const created = await host.call<{id: number; title: string; busy: boolean}>('/conversations', {title: '第二个对话'});
     assert.ok(created.id > conv1State.conversationId);
+    assert.equal(created.busy, false);
 
     const conv2Initial = await host.wait(undefined, 20000, created.id);
     assert.equal(conv2Initial.conversationId, created.id);
@@ -900,8 +913,10 @@ describe('durable-mvp', () => {
           m => m.role === 'system' && m.kind === 'model-changed' && m.reason === 'startup' && m.to?.modelId === 'deepseek-v4-pro',
         ),
       );
-      // Opening real-mode directory in offline mode must still be rejected.
+      // Opening real-mode directory in offline mode must still be rejected, even after deleting session.sqlite.
       await host.kill();
+      await assert.rejects(() => Host.start(realDir), /Cannot mix offline and real-model mode/);
+      fs.rmSync(path.join(realDir, 'session.sqlite'), {force: true});
       await assert.rejects(() => Host.start(realDir), /Cannot mix offline and real-model mode/);
     } finally {
       await host.kill();
@@ -919,7 +934,7 @@ describe('durable-mvp', () => {
     const res21 = await host.call<{taskId: number}>('/timer', {});
     assert.ok(res21.taskId > 0);
     const after21 = await host.wait(state => state.timers.some(t => Number(t.id) === res21.taskId));
-    assert.ok(after21.timers.length <= 21);
+    assert.equal(after21.timers.length, 21);
 
     // Concurrent live (sleeping) timers still cap at 20.
     const liveDir = fs.mkdtempSync(path.join(os.tmpdir(), 'durable-mvp-live-timers-'));

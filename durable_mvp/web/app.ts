@@ -79,7 +79,10 @@ function controls() {
   }
 
   const modelSelect = element('model-select', HTMLSelectElement);
-  modelSelect.disabled = switchBlocked || !!current?.busy || current?.mode !== 'deepseek';
+  const compactModelSelect = element('model-select-compact', HTMLSelectElement);
+  const modelSwitchDisabled = switchBlocked || !!current?.busy || current?.mode !== 'deepseek';
+  modelSelect.disabled = modelSwitchDisabled;
+  compactModelSelect.disabled = modelSwitchDisabled;
 
   const retry = element('retry', HTMLButtonElement);
   retry.hidden = !pending;
@@ -218,6 +221,10 @@ element('conversation-select', HTMLSelectElement).onchange = event => {
   if (Number.isSafeInteger(parsed) && parsed > 0) void selectConversation(parsed);
 };
 element('model-select', HTMLSelectElement).onchange = event => {
+  const select = event.currentTarget as HTMLSelectElement;
+  void handleSwitchModel(select.value);
+};
+element('model-select-compact', HTMLSelectElement).onchange = event => {
   const select = event.currentTarget as HTMLSelectElement;
   void handleSwitchModel(select.value);
 };

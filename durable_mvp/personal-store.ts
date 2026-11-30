@@ -145,6 +145,14 @@ CREATE TABLE IF NOT EXISTS notes (
   updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS note_operations (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  operation_key TEXT NOT NULL UNIQUE,
+  note_id TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_note_operations_note ON note_operations (note_id, seq);
+
 CREATE TABLE IF NOT EXISTS request_dedup (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   conversation_id INTEGER NOT NULL,
@@ -356,6 +364,12 @@ export class PersonalStore {
 
   saveNote(text: string, operationKey: string, id = 'default'): {changed: boolean; text: string} {
     return this.transaction(() => {
+      const seen = this.db.prepare(
+        'SELECT 1 FROM note_operations WHERE operation_key = ?',
+      ).get(operationKey);
+      if (seen) {
+        return {changed: false, text: this.getNote(id)};
+      }
       const existing = this.db.prepare(
         'SELECT content, last_operation_key FROM notes WHERE id = ?',
       ).get(id) as {content: string; last_operation_key: string | null} | undefined;
@@ -371,6 +385,13 @@ export class PersonalStore {
            last_operation_key = excluded.last_operation_key,
            updated_at = excluded.updated_at`,
       ).run(id, text, operationKey, nowIso, nowIso);
+      this.db.prepare(
+        'INSERT INTO note_operations (operation_key, note_id, created_at) VALUES (?, ?, ?)',
+      ).run(operationKey, id, nowIso);
+      this.db.prepare(
+        `DELETE FROM note_operations
+         WHERE seq NOT IN (SELECT seq FROM note_operations ORDER BY seq DESC LIMIT ?)`,
+      ).run(this.operationHistoryWindow);
       return {changed: true, text};
     });
   }

@@ -21,9 +21,12 @@ describe('personal-store open SQLite schema & invariants', () => {
 
   test('initializes open-schema tables, indexes, and schema metadata', () => {
     const store = openPersonalStore(dbPath, {now: () => Date.parse('2026-11-23T12:00:00Z')});
-    assert.equal(store.getMeta('schema_version'), '1');
-    assert.equal(store.getMeta('created_at'), '2026-11-23T12:00:00.000Z');
-    store.close();
+    try {
+      assert.equal(store.getMeta('schema_version'), '1');
+      assert.equal(store.getMeta('created_at'), '2026-11-23T12:00:00.000Z');
+    } finally {
+      store.close();
+    }
 
     const raw = new DatabaseSync(dbPath, {readOnly: true});
     try {
@@ -39,6 +42,7 @@ describe('personal-store open SQLite schema & invariants', () => {
         'calendar_pending',
         'calendar_operations',
         'notes',
+        'note_operations',
         'request_dedup',
       ]) {
         assert.ok(tables.has(name), `Expected table ${name}`);
@@ -47,6 +51,7 @@ describe('personal-store open SQLite schema & invariants', () => {
         'idx_calendar_events_range',
         'idx_calendar_pending_open',
         'idx_calendar_operations_conv',
+        'idx_note_operations_note',
         'idx_request_dedup_seq',
       ]) {
         assert.ok(indexes.has(index), `Expected index ${index}`);
@@ -406,6 +411,12 @@ describe('personal-store open SQLite schema & invariants', () => {
       assert.deepEqual(store.saveNote(longNote, '1:10:call-a'), {changed: true, text: longNote});
       assert.deepEqual(store.saveNote('ignored replay', '1:10:call-a'), {changed: false, text: longNote});
       assert.equal(store.getNote(), longNote);
+
+      const newerNote = '最新笔记内容';
+      assert.deepEqual(store.saveNote(newerNote, '2:11:call-b'), {changed: true, text: newerNote});
+      // Replaying an older operationKey after a later save must not overwrite the newer note.
+      assert.deepEqual(store.saveNote(longNote, '1:10:call-a'), {changed: false, text: newerNote});
+      assert.equal(store.getNote(), newerNote);
     } finally {
       store.close();
     }

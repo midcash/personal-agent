@@ -209,6 +209,24 @@ export function createHttpServer(harness: Harness, root: Conversation, metadata:
     };
   }
 
+  const conversationLocks = new Map<number, Promise<void>>();
+  async function withConversationLock<T>(conversationId: number, fn: () => Promise<T>): Promise<T> {
+    const prev = conversationLocks.get(conversationId) ?? Promise.resolve();
+    let release!: () => void;
+    const next = new Promise<void>(resolve => { release = resolve; });
+    const tail = prev.then(() => next, () => next);
+    conversationLocks.set(conversationId, tail);
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (conversationLocks.get(conversationId) === tail) {
+        conversationLocks.delete(conversationId);
+      }
+    }
+  }
+
   const server = http.createServer(async (req, res) => {
     const address = server.address();
     if (!address || typeof address === 'string') return reply(res, 503, {error: 'Host is not listening'});
@@ -216,7 +234,12 @@ export function createHttpServer(harness: Harness, root: Conversation, metadata:
     if (req.headers.host !== origin.slice(7) || (req.headers.origin && req.headers.origin !== origin))
       return reply(res, 403, {error: 'Only same-origin loopback requests are allowed'}, {Connection: 'close'});
     const url = req.url ?? '';
-    const parsedUrl = new URL(url, origin);
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(url, origin);
+    } catch {
+      return reply(res, 400, {error: 'Invalid request URL'});
+    }
     const pathname = parsedUrl.pathname;
     try {
       if (req.method === 'GET' && pathname === '/') {
@@ -302,6 +325,7 @@ export function createHttpServer(harness: Harness, root: Conversation, metadata:
           title: title || `新对话 #${conv.id}`,
           model: chosenModel,
           createdAt,
+          busy: false,
         });
       }
 
@@ -322,35 +346,38 @@ export function createHttpServer(harness: Harness, root: Conversation, metadata:
         if (!target) return reply(res, 400, {error: 'Unsupported model'});
 
         const conversation = await resolveConversation('conversationId' in input ? input.conversationId : undefined);
-        const inspection = await harness.inspect(ctx);
-        if (isConversationBusy(inspection, conversation.id)) {
-          return reply(res, 409, {error: 'Conversation is busy'});
-        }
-
-        const existingAgent = await conversation.agent(ctx);
-        const current = existingAgent.model;
-        if (current?.provider === target.provider && current?.modelId === target.modelId) {
-          return reply(res, 200, {conversationId: conversation.id, model: target, changed: false});
-        }
-
-        const changed = await conversation.commit(async tx => {
-          const agentDoc = await tx.doc(AgentDoc, conversation.id);
-          const storedModel = agentDoc.model;
-          if (storedModel?.provider === target.provider && storedModel?.modelId === target.modelId) {
-            return false;
+        const result = await withConversationLock(conversation.id, async () => {
+          const inspection = await harness.inspect(ctx);
+          if (isConversationBusy(inspection, conversation.id)) {
+            throw new HttpRequestError(409, 'Conversation is busy');
           }
-          await configure(tx, conversation.id, {model: target});
-          await tx.appendEntry(ModelChanged, conversation.id, {
-            data: {
-              from: storedModel ?? null,
-              to: target,
-              reason: 'user',
-              changedAt: new Date(currentTimeMs()).toISOString(),
-            },
-          });
-          return true;
-        }, ctx);
-        return reply(res, 200, {conversationId: conversation.id, model: target, changed});
+
+          const existingAgent = await conversation.agent(ctx);
+          const current = existingAgent.model;
+          if (current?.provider === target.provider && current?.modelId === target.modelId) {
+            return {conversationId: conversation.id, model: target, changed: false};
+          }
+
+          const changed = await conversation.commit(async tx => {
+            const agentDoc = await tx.doc(AgentDoc, conversation.id);
+            const storedModel = agentDoc.model;
+            if (storedModel?.provider === target.provider && storedModel?.modelId === target.modelId) {
+              return false;
+            }
+            await configure(tx, conversation.id, {model: target});
+            await tx.appendEntry(ModelChanged, conversation.id, {
+              data: {
+                from: storedModel ?? null,
+                to: target,
+                reason: 'user',
+                changedAt: new Date(currentTimeMs()).toISOString(),
+              },
+            });
+            return true;
+          }, ctx);
+          return {conversationId: conversation.id, model: target, changed};
+        });
+        return reply(res, 200, result);
       }
 
       if (pathname === '/prompt') {
@@ -369,47 +396,50 @@ export function createHttpServer(harness: Harness, root: Conversation, metadata:
         }
         const conversation = await resolveConversation('conversationId' in input ? input.conversationId : undefined);
         const {text, requestId} = input;
-        const dedup = personalStore.beginPromptRequest(conversation.id, requestId, text);
-        if (dedup.status === 'conflict') {
-          return reply(res, 409, {error: 'requestId already belongs to different text'});
-        }
-
-        let submission;
-        try {
-          submission = await conversation.submit(
-            {type: 'input', content: text, requestId, whenBusy: 'reject'},
-            ctx,
-          );
-        } catch (error) {
-          if (dedup.status === 'inserted') {
-            personalStore.rollbackPromptRequest(
-              conversation.id,
-              requestId,
-              dedup.authorizedChanged ? dedup.confirmationId : undefined,
-            );
+        const submission = await withConversationLock(conversation.id, async () => {
+          const dedup = personalStore.beginPromptRequest(conversation.id, requestId, text);
+          if (dedup.status === 'conflict') {
+            throw new HttpRequestError(409, 'requestId already belongs to different text');
           }
-          throw error;
-        }
 
-        if (dedup.status === 'inserted' && !/^确认重叠 ([a-f0-9-]{36})$/.test(text.trim())) {
-          const preview = text.trim().replace(/\s+/g, ' ').slice(0, 24);
-          if (preview) {
-            try {
-              const existingMeta = await harness.snapshot(ConversationMeta, conversation.id, ctx);
-              if (!existingMeta?.title && !existingMeta?.preview) {
-                await conversation.commit(async tx => {
-                  const meta = await tx.doc(ConversationMeta, conversation.id);
-                  if (!meta.title && !meta.preview) {
-                    meta.preview = preview;
-                    if (!meta.createdAt) meta.createdAt = new Date(currentTimeMs()).toISOString();
-                  }
-                }, ctx);
+          let admitted;
+          try {
+            admitted = await conversation.submit(
+              {type: 'input', content: text, requestId, whenBusy: 'reject'},
+              ctx,
+            );
+          } catch (error) {
+            if (dedup.status === 'inserted') {
+              personalStore.rollbackPromptRequest(
+                conversation.id,
+                requestId,
+                dedup.authorizedChanged ? dedup.confirmationId : undefined,
+              );
+            }
+            throw error;
+          }
+
+          if (dedup.status === 'inserted' && !/^确认重叠 ([a-f0-9-]{36})$/.test(text.trim())) {
+            const preview = text.trim().replace(/\s+/g, ' ').slice(0, 24);
+            if (preview) {
+              try {
+                const existingMeta = await harness.snapshot(ConversationMeta, conversation.id, ctx);
+                if (!existingMeta?.title && !existingMeta?.preview) {
+                  await conversation.commit(async tx => {
+                    const meta = await tx.doc(ConversationMeta, conversation.id);
+                    if (!meta.title && !meta.preview) {
+                      meta.preview = preview;
+                      if (!meta.createdAt) meta.createdAt = new Date(currentTimeMs()).toISOString();
+                    }
+                  }, ctx);
+                }
+              } catch {
+                // Best-effort preview update should not fail an admitted prompt.
               }
-            } catch {
-              // Best-effort preview update should not fail an admitted prompt.
             }
           }
-        }
+          return admitted;
+        });
 
         return reply(res, 202, {submissionId: submission.id, conversationId: conversation.id});
       }

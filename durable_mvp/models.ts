@@ -27,6 +27,7 @@ const respondOffline: FauxResponseFactory = request => {
 
   const [command = '', ...rest] = String(text).split(' ');
   if (command === '/now') return fauxAssistantMessage(fauxToolCall('get_current_time', {}), {stopReason: 'toolUse'});
+  if (command === '/read-note') return fauxAssistantMessage(fauxToolCall('read_note', {}), {stopReason: 'toolUse'});
   const calendarTool = calendarCommands.get(command);
   if (calendarTool) {
     try {

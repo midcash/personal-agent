@@ -21,8 +21,10 @@ export function setupConversation(
     setText('status', state.busy ? '正在执行，可取消或刷新' : '就绪 · 已载入保存状态');
 
     const modelSelect = element('model-select', HTMLSelectElement);
+    const compactModelSelect = element('model-select-compact', HTMLSelectElement);
     const showModelSelect = state.mode === 'deepseek' && state.availableModels.length > 1;
     modelSelect.hidden = !showModelSelect;
+    compactModelSelect.hidden = !showModelSelect;
     const modelSignature = JSON.stringify({
       mode: state.mode,
       active: state.model.modelId,
@@ -30,14 +32,17 @@ export function setupConversation(
     });
     if (modelSignature !== renderedModels) {
       renderedModels = modelSignature;
-      modelSelect.replaceChildren(...state.availableModels.map(candidate => {
-        const option = document.createElement('option');
-        option.value = candidate.modelId;
-        option.textContent = candidate.modelId;
-        return option;
-      }));
-      modelSelect.value = state.model.modelId;
+      for (const select of [modelSelect, compactModelSelect]) {
+        select.replaceChildren(...state.availableModels.map(candidate => {
+          const option = document.createElement('option');
+          option.value = candidate.modelId;
+          option.textContent = candidate.modelId;
+          return option;
+        }));
+      }
     }
+    modelSelect.value = state.model.modelId;
+    compactModelSelect.value = state.model.modelId;
 
     const convSignature = JSON.stringify({
       active: state.conversationId,

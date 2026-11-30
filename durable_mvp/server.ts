@@ -139,6 +139,12 @@ try {
 }
 
 const personalStore = openPersonalStore(path.join(folder, 'personal.sqlite'), {now: currentTimeMs});
+const storedMode = personalStore.getMeta('mode');
+if (storedMode && storedMode !== options.mode) {
+  personalStore.close();
+  lockDb.close();
+  throw new Error('Cannot mix offline and real-model mode in the same --data directory; use a separate --data directory');
+}
 const extension = createAgentExtension(event, personalStore);
 const registry = createRegistry();
 registry.install(extension);
@@ -154,6 +160,7 @@ let root: Conversation;
 try {
   root = await harness.root(ctx, {agent: defaultConversationAgent(model, extension)});
   await syncConversationsOnStartup(harness, personalStore, offline, model, availableModels);
+  if (!storedMode) personalStore.setMeta('mode', options.mode);
 } catch (error) {
   await harness.close(ctx).catch(() => {});
   personalStore.close();

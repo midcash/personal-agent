@@ -42,16 +42,28 @@ export function defaultConversationAgent(model: ModelRef, extension: Extension):
 const NOTEBOOK_PROMPT_LIMIT = 4000;
 
 export function createAgentExtension(event: (kind: 'tool') => void, store?: PersonalStore) {
+  const readNote = defineTool({
+    name: 'read_note',
+    description: 'Read the full text of the persistent notebook.',
+    parameters: Type.Object({}),
+    replay: 'safe',
+    execute: async () => {
+      event('tool');
+      if (!store) throw new Error('PersonalStore is not configured');
+      const text = store.getNote();
+      return {output: [{type: 'text', text: text || '（暂无笔记）'}]};
+    },
+  });
   const saveNote = defineTool({
     name: 'save_note',
-    description: 'Replace the persistent notebook with the requested text.',
+    description: 'Replace the persistent notebook with the requested text. If the notebook preview in the prompt is truncated, call read_note first before editing or appending so content after the truncation is not lost.',
     parameters: Type.Object({text: Type.String()}),
     replay: 'safe',
     execute: async ({text}, api) => {
       event('tool');
       if (!store) throw new Error('PersonalStore is not configured');
-      store.saveNote(text, `${api.conversationId}:${api.taskId}:${api.callId}`);
-      return {output: [{type: 'text', text: '笔记已保存：' + text}]};
+      const saved = store.saveNote(text, `${api.conversationId}:${api.taskId}:${api.callId}`);
+      return {output: [{type: 'text', text: `笔记已保存（共 ${saved.text.length} 字）。`}]};
     },
   });
   const slowEcho = defineTool({
@@ -78,12 +90,12 @@ export function createAgentExtension(event: (kind: 'tool') => void, store?: Pers
   return defineExtension({
     name: 'mvp',
     tasks: [Timer],
-    tools: [saveNote, slowEcho, failDemo, ...calendarTools(event, store)],
+    tools: [readNote, saveNote, slowEcho, failDemo, ...calendarTools(event, store)],
     sections: [
       section('notebook', () => {
         const text = store?.getNote() ?? '';
         const preview = text.length > NOTEBOOK_PROMPT_LIMIT
-          ? text.slice(0, NOTEBOOK_PROMPT_LIMIT) + '…（已截断，完整内容保存在本地笔记库）'
+          ? text.slice(0, NOTEBOOK_PROMPT_LIMIT) + `…（共 ${text.length} 字，已截断；如需查看或基于全文修改，请先调用 read_note）`
           : text;
         return 'Current notebook: ' + JSON.stringify(preview);
       }),
