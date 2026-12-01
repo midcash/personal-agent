@@ -45,7 +45,7 @@ const READ_NOTE_MAX_CHARS = 8000;
 export function createAgentExtension(event: (kind: 'tool') => void, store?: PersonalStore) {
   const readNote = defineTool({
     name: 'read_note',
-    description: `Read the persistent notebook with bounded pagination (up to ${READ_NOTE_MAX_CHARS} characters per call). Pass offset to read subsequent chunks of long notes.`,
+    description: `Read the persistent notebook with bounded pagination (up to ${READ_NOTE_MAX_CHARS} Unicode characters per call). Pass offset (code-point index) and optional limit to read subsequent chunks of long notes.`,
     parameters: Type.Object({
       offset: Type.Optional(Type.Integer({minimum: 0})),
       limit: Type.Optional(Type.Integer({minimum: 1, maximum: READ_NOTE_MAX_CHARS})),
@@ -56,16 +56,19 @@ export function createAgentExtension(event: (kind: 'tool') => void, store?: Pers
       if (!store) throw new Error('PersonalStore is not configured');
       const text = store.getNote();
       if (!text) return {output: [{type: 'text', text: '（暂无笔记）'}]};
+      const codePoints = Array.from(text);
+      const total = codePoints.length;
       const start = Math.max(0, Math.floor(offset));
       const size = Math.min(READ_NOTE_MAX_CHARS, Math.max(1, Math.floor(limit)));
-      if (start >= text.length) {
-        return {output: [{type: 'text', text: `（已到笔记末尾，共 ${text.length} 字）`}]};
+      if (start >= total) {
+        return {output: [{type: 'text', text: `（已到笔记末尾，共 ${total} 字）`}]};
       }
-      const chunk = text.slice(start, start + size);
-      const end = start + chunk.length;
-      const hasMore = end < text.length;
+      const chunkSlice = codePoints.slice(start, start + size);
+      const chunk = chunkSlice.join('');
+      const end = start + chunkSlice.length;
+      const hasMore = end < total;
       const suffix = hasMore || start > 0
-        ? `\n\n[笔记片段：第 ${start}–${end} 字，共 ${text.length} 字${hasMore ? `；可传 offset=${end} 继续读取` : '，已到末尾'}]`
+        ? `\n\n[笔记片段：第 ${start}–${end} 字，共 ${total} 字${hasMore ? `；可传 offset=${end} 继续读取` : '，已到末尾'}]`
         : '';
       return {output: [{type: 'text', text: chunk + suffix}]};
     },
@@ -79,7 +82,8 @@ export function createAgentExtension(event: (kind: 'tool') => void, store?: Pers
       event('tool');
       if (!store) throw new Error('PersonalStore is not configured');
       const saved = store.saveNote(text, `${api.conversationId}:${api.taskId}:${api.callId}`);
-      return {output: [{type: 'text', text: `笔记已保存（共 ${saved.text.length} 字）。`}]};
+      const count = Array.from(saved.text).length;
+      return {output: [{type: 'text', text: `笔记已保存（共 ${count} 字）。`}]};
     },
   });
   const slowEcho = defineTool({
@@ -110,8 +114,9 @@ export function createAgentExtension(event: (kind: 'tool') => void, store?: Pers
     sections: [
       section('notebook', () => {
         const text = store?.getNote() ?? '';
-        const preview = text.length > NOTEBOOK_PROMPT_LIMIT
-          ? text.slice(0, NOTEBOOK_PROMPT_LIMIT) + `…（共 ${text.length} 字，已截断；如需查看或基于全文修改，请先调用 read_note）`
+        const codePoints = Array.from(text);
+        const preview = codePoints.length > NOTEBOOK_PROMPT_LIMIT
+          ? codePoints.slice(0, NOTEBOOK_PROMPT_LIMIT).join('') + `…（共 ${codePoints.length} 字，已截断；如需查看或基于全文修改，请先调用 read_note）`
           : text;
         return 'Current notebook: ' + JSON.stringify(preview);
       }),

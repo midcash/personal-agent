@@ -763,23 +763,49 @@ describe('durable-mvp', () => {
     const confirmed = await host.wait();
     assert.equal(confirmed.calendar.events.length, 252);
 
-    // Note >4000 chars persisted intact via store/tool path without 4000-char cap.
+    // Note >8000 code points persisted intact with surrogate-pair emoji on the 8000th code-point boundary.
     const store = openPersonalStore(path.join(tempDir, 'personal.sqlite'));
-    let expectedLongNote = '';
+    const expectedLongNote = 'a'.repeat(7999) + '🚀' + '后'.repeat(500);
+    assert.equal(Array.from(expectedLongNote).length, 8500);
+    assert.equal(expectedLongNote.length, 8501);
     try {
-      expectedLongNote = '长笔记'.repeat(1600);
-      assert.ok(expectedLongNote.length > 4000);
       store.saveNote(expectedLongNote, 'manual-long-note');
     } finally {
       store.close();
     }
     const afterNote = await host.wait();
-    assert.ok(afterNote.note.length > 4000);
+    assert.equal(afterNote.note, expectedLongNote);
 
-    // read_note returns the full >4000-char note, while save_note returns a short acknowledgement.
+    // read_note paginates by code point without splitting surrogate pairs and handles limit/EOF.
     await host.prompt('/read-note', 'read-long-note-1');
-    const afterRead = await host.wait();
-    assert.ok(afterRead.messages.at(-1)?.text.includes(expectedLongNote));
+    const afterRead1 = await host.wait();
+    const chunk1Result = afterRead1.messages.findLast(m => m.role === 'toolResult')?.text ?? '';
+    assert.equal(Buffer.from(chunk1Result, 'utf8').toString('utf8'), chunk1Result);
+    const chunk1Suffix = '\n\n[笔记片段：第 0–8000 字，共 8500 字；可传 offset=8000 继续读取]';
+    assert.ok(chunk1Result.startsWith('a'.repeat(7999) + '🚀'));
+    assert.ok(chunk1Result.endsWith(chunk1Suffix));
+
+    await host.prompt('/read-note {"offset":8000}', 'read-long-note-2');
+    const afterRead2 = await host.wait();
+    const chunk2Result = afterRead2.messages.findLast(m => m.role === 'toolResult')?.text ?? '';
+    assert.equal(Buffer.from(chunk2Result, 'utf8').toString('utf8'), chunk2Result);
+    const chunk2Suffix = '\n\n[笔记片段：第 8000–8500 字，共 8500 字，已到末尾]';
+    assert.ok(chunk2Result.startsWith('后'.repeat(500)));
+    assert.ok(chunk2Result.endsWith(chunk2Suffix));
+    assert.equal(
+      chunk1Result.slice(0, -chunk1Suffix.length) + chunk2Result.slice(0, -chunk2Suffix.length),
+      expectedLongNote,
+    );
+
+    await host.prompt('/read-note {"offset":7999,"limit":2}', 'read-long-note-slice');
+    const afterReadSlice = await host.wait();
+    const sliceResult = afterReadSlice.messages.findLast(m => m.role === 'toolResult')?.text ?? '';
+    assert.equal(sliceResult, '🚀后\n\n[笔记片段：第 7999–8001 字，共 8500 字；可传 offset=8001 继续读取]');
+
+    await host.prompt('/read-note {"offset":8500}', 'read-long-note-eof');
+    const afterReadEof = await host.wait();
+    const eofResult = afterReadEof.messages.findLast(m => m.role === 'toolResult')?.text ?? '';
+    assert.equal(eofResult, '（已到笔记末尾，共 8500 字）');
 
     await host.prompt('/note 短确认检查', 'short-ack-note-1');
     const afterShortSave = await host.wait();

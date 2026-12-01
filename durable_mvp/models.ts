@@ -27,7 +27,19 @@ const respondOffline: FauxResponseFactory = request => {
 
   const [command = '', ...rest] = String(text).split(' ');
   if (command === '/now') return fauxAssistantMessage(fauxToolCall('get_current_time', {}), {stopReason: 'toolUse'});
-  if (command === '/read-note') return fauxAssistantMessage(fauxToolCall('read_note', {}), {stopReason: 'toolUse'});
+  if (command === '/read-note') {
+    const rawArgs = rest.join(' ').trim();
+    if (!rawArgs) return fauxAssistantMessage(fauxToolCall('read_note', {}), {stopReason: 'toolUse'});
+    try {
+      const parsed = JSON.parse(rawArgs);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return fauxAssistantMessage(fauxToolCall('read_note', parsed), {stopReason: 'toolUse'});
+      }
+    } catch {
+      // Fall through to invalid JSON response.
+    }
+    return fauxAssistantMessage('请提供有效 JSON 参数；离线模式不具备自然语言理解能力。');
+  }
   const calendarTool = calendarCommands.get(command);
   if (calendarTool) {
     try {
