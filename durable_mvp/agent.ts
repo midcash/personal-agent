@@ -40,18 +40,34 @@ export function defaultConversationAgent(model: ModelRef, extension: Extension):
 }
 
 const NOTEBOOK_PROMPT_LIMIT = 4000;
+const READ_NOTE_MAX_CHARS = 8000;
 
 export function createAgentExtension(event: (kind: 'tool') => void, store?: PersonalStore) {
   const readNote = defineTool({
     name: 'read_note',
-    description: 'Read the full text of the persistent notebook.',
-    parameters: Type.Object({}),
+    description: `Read the persistent notebook with bounded pagination (up to ${READ_NOTE_MAX_CHARS} characters per call). Pass offset to read subsequent chunks of long notes.`,
+    parameters: Type.Object({
+      offset: Type.Optional(Type.Integer({minimum: 0})),
+      limit: Type.Optional(Type.Integer({minimum: 1, maximum: READ_NOTE_MAX_CHARS})),
+    }),
     replay: 'safe',
-    execute: async () => {
+    execute: async ({offset = 0, limit = READ_NOTE_MAX_CHARS}) => {
       event('tool');
       if (!store) throw new Error('PersonalStore is not configured');
       const text = store.getNote();
-      return {output: [{type: 'text', text: text || '（暂无笔记）'}]};
+      if (!text) return {output: [{type: 'text', text: '（暂无笔记）'}]};
+      const start = Math.max(0, Math.floor(offset));
+      const size = Math.min(READ_NOTE_MAX_CHARS, Math.max(1, Math.floor(limit)));
+      if (start >= text.length) {
+        return {output: [{type: 'text', text: `（已到笔记末尾，共 ${text.length} 字）`}]};
+      }
+      const chunk = text.slice(start, start + size);
+      const end = start + chunk.length;
+      const hasMore = end < text.length;
+      const suffix = hasMore || start > 0
+        ? `\n\n[笔记片段：第 ${start}–${end} 字，共 ${text.length} 字${hasMore ? `；可传 offset=${end} 继续读取` : '，已到末尾'}]`
+        : '';
+      return {output: [{type: 'text', text: chunk + suffix}]};
     },
   });
   const saveNote = defineTool({

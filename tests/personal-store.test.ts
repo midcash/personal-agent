@@ -51,7 +51,6 @@ describe('personal-store open SQLite schema & invariants', () => {
         'idx_calendar_events_range',
         'idx_calendar_pending_open',
         'idx_calendar_operations_conv',
-        'idx_note_operations_note',
         'idx_request_dedup_seq',
       ]) {
         assert.ok(indexes.has(index), `Expected index ${index}`);

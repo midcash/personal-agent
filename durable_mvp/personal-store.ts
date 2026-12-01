@@ -151,7 +151,6 @@ CREATE TABLE IF NOT EXISTS note_operations (
   note_id TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_note_operations_note ON note_operations (note_id, seq);
 
 CREATE TABLE IF NOT EXISTS request_dedup (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
