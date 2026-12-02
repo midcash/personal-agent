@@ -63,18 +63,24 @@ export function setupCalendar(onConfirm: (id: string) => void) {
     setText('confirmation-shortcut', `查看待确认日程（${unresolved.length}）`);
     for (const [id, item] of unresolved) {
       const card = document.createElement('article');
+      card.className = 'confirm-card';
       const title = document.createElement('h4');
       title.textContent = item.event.title;
       const detail = document.createElement('p');
+      detail.className = 'confirm-time';
       detail.textContent = `${formatRange(item.event.start, item.event.end)}（${zoneLabel}）`;
       const effect = document.createElement('p');
+      effect.className = 'confirm-effect';
       effect.textContent = item.updateId
         ? '尚未修改。确认后将替换原日程，保留其他已有日程。'
         : '尚未创建。确认后新增日程，保留已有日程。';
       const conflicts = document.createElement('p');
+      conflicts.className = 'confirm-conflicts';
       conflicts.textContent = '重叠安排：' + (item.conflicts ?? []).map(event =>
         `${event.title}（${formatRange(event.start, event.end)}）`).join('；');
       const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'confirm-action';
       button.textContent = item.updateId ? '确认修改' : '确认创建';
       button.onclick = () => onConfirm(id);
       card.append(title, detail, effect, conflicts, button);

@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>小橘桌宠 · Personal Agent</title>
+  <link rel="stylesheet" href="/pet.css">
+</head>
+<body>
+  <aside id="preview-banner" class="preview-banner" aria-label="浏览器预览提示">
+    <span class="preview-tag">桌宠预览</span>
+    <span class="preview-hint">点击小猫对话 · 拖拽移动</span>
+    <a class="preview-link" href="/" target="_blank" rel="noopener">完整日历 ↗</a>
+  </aside>
+
+  <main id="pet-stage" class="pet-stage">
+    <section id="pet-bubble" class="pet-bubble pet-interactive" aria-label="快捷对话" hidden>
+      <header class="bubble-head">
+        <div class="bubble-status-wrap">
+          <span id="pet-mood-dot" class="mood-dot" aria-hidden="true"></span>
+          <span id="pet-mode" class="mode-pill">连接中…</span>
+        </div>
+        <div class="bubble-head-actions">
+          <button type="button" id="pet-open-panel" class="head-btn">展开日历 ↗</button>
+          <button type="button" id="pet-bubble-close" class="icon-close-btn" aria-label="收起对话" title="收起">×</button>
+        </div>
+      </header>
+
+      <section id="pet-pending" class="pet-pending" aria-live="polite" hidden>
+        <div class="pending-head">
+          <span id="pet-pending-title" class="pending-title">待确认日程</span>
+          <span id="pet-pending-hint" class="pending-hint"></span>
+        </div>
+        <div id="pet-pending-list" class="pending-list"></div>
+      </section>
+
+      <div id="pet-messages-scroll" class="bubble-messages-scroll">
+        <div id="pet-messages" class="bubble-messages" aria-live="polite"></div>
+      </div>
+
+      <div id="pet-error-bar" class="bubble-error-bar" hidden>
+        <span id="pet-error" class="bubble-error" role="alert"></span>
+        <button type="button" id="pet-retry" class="retry-btn" hidden>重试</button>
+      </div>
+
+      <form id="pet-composer" class="bubble-composer">
+        <textarea
+          id="pet-input"
+          rows="1"
+          placeholder="跟小橘说点什么，Enter 发送…"
+          aria-label="输入消息"
+        ></textarea>
+        <div class="composer-bar">
+          <span id="pet-status" class="composer-status">就绪</span>
+          <div class="composer-buttons">
+            <button type="button" id="pet-cancel" class="cancel-btn" hidden>取消</button>
+            <button type="submit" id="pet-send" class="send-btn">发送</button>
+          </div>
+        </div>
+      </form>
+      <span class="bubble-tail" aria-hidden="true"></span>
+    </section>
+
+    <button type="button" id="pet-alert-badge" class="pet-alert-badge pet-interactive" hidden>
+      <span class="alert-bang" aria-hidden="true">!</span>
+      <span id="pet-alert-text">有待确认日程</span>
+    </button>
+
+    <div id="pet-dock" class="pet-dock">
+      <div id="pet-actions" class="pet-actions pet-interactive" role="toolbar" aria-label="快捷操作">
+        <button type="button" id="action-calendar" class="pet-pill" title="展开完整日历">日历</button>
+        <button type="button" id="action-chat" class="pet-pill" title="打开或收起快捷对话">对话</button>
+        <button type="button" id="action-quit" class="pet-pill pet-pill-quit" title="退出桌宠" hidden>退出</button>
+      </div>
+      <div
+        id="pet-hitbox"
+        class="pet-hitbox pet-interactive"
+        role="button"
+        tabindex="0"
+        aria-expanded="false"
+        aria-controls="pet-bubble"
+        aria-label="像素小猫助手，点击打开或收起对话，拖拽移动位置"
+        title="点击对话 · 拖拽移动"
+      >
+        <canvas id="pet-canvas" width="128" height="128" aria-hidden="true"></canvas>
+      </div>
+    </div>
+  </main>
+
+  <script type="module" src="/web/pet.js"></script>
+</body>
+</html>

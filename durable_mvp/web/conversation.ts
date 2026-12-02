@@ -18,7 +18,7 @@ export function setupConversation(
     setText('description', state.mode === 'offline'
       ? '当前使用脚本化回显验证运行链路，不具备真实语言理解能力。会话、笔记和后台任务保存在本机。'
       : '由 pi-ai 接入 DeepSeek。提交消息和恢复未完成任务可能产生模型费用。');
-    setText('status', state.busy ? '正在执行，可取消或刷新' : '就绪 · 已载入保存状态');
+    setText('status', state.busy ? '小橘正在处理，可取消或刷新' : '就绪 · 已载入保存状态');
 
     const modelSelect = element('model-select', HTMLSelectElement);
     const compactModelSelect = element('model-select-compact', HTMLSelectElement);

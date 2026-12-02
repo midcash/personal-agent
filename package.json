@@ -9,7 +9,10 @@
     "test": "node --test \"tests/*.test.ts\" \"verification/durable-mvp/*.test.ts\"",
     "check": "node scripts/check.ts",
     "check:real": "node --test verification/durable-mvp/real-model.check.ts",
-    "start": "node durable_mvp/server.ts"
+    "start": "node durable_mvp/server.ts",
+    "pet:install": "npm --prefix desktop install",
+    "pet": "npm run build && npm --prefix desktop start --",
+    "pet:deepseek": "npm run build && npm --prefix desktop start -- --mode deepseek"
   },
   "engines": {
     "node": ">=22.19.0"

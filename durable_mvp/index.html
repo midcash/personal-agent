@@ -1,13 +1,65 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>对话 · Personal Agent</title><link rel="stylesheet" href="/style.css"><script src="/fullcalendar.js" defer></script><script src="/calendar-zh-cn.js" defer></script><script src="/luxon.js" defer></script><script src="/calendar-zone.js" defer></script><script type="module" src="/web/app.js"></script></head>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>对话 · 小橘助手 · Personal Agent</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/fullcalendar.js" defer></script>
+  <script src="/calendar-zh-cn.js" defer></script>
+  <script src="/luxon.js" defer></script>
+  <script src="/calendar-zone.js" defer></script>
+  <script type="module" src="/web/app.js"></script>
+</head>
 <body>
-<div class="app schedule-open" id="app">
+<div class="app schedule-open state-ready" id="app" data-state="ready">
   <aside class="rail" aria-label="主导航">
-    <div class="brand"><span class="mark" aria-hidden="true">π</span><div class="brand-text"><strong>Personal Agent</strong><span>个人日程助手</span></div></div>
+    <div class="brand">
+      <span class="mark" aria-hidden="true">
+        <svg class="pixel-cat" viewBox="0 0 17 17" shape-rendering="crispEdges" focusable="false">
+          <!-- Outline: ears, head, chin, body -->
+          <path fill="#3D2B1F" d="M3 1h2v1H3zM12 1h2v1h-2zM2 2h1v3H2zM5 2h1v1H5zM11 2h1v1h-1zM14 2h1v3h-1zM6 3h5v1H6zM1 5h1v6H1zM15 5h1v6h-1zM2 11h1v1H2zM14 11h1v1h-1zM3 12h3v1H3zM11 12h3v1h-3zM3 13h1v1H3zM13 13h1v1h-1zM4 14h9v1H4z"/>
+          <!-- Cream-white face & body base -->
+          <path fill="#FFF8EE" d="M2 5h13v6H2zM3 11h11v1H3zM4 13h9v1H4z"/>
+          <!-- Warm ginger patches & ears -->
+          <path fill="#F2994A" d="M3 2h2v3H3zM12 2h2v3h-2zM5 3h1v1H5zM11 3h1v1h-1zM5 4h7v1H5zM2 5h4v1H2zM7 5h3v1H7zM11 5h4v1h-4zM2 6h2v1H2zM13 6h2v1h-2zM2 7h1v1H2zM14 7h1v1h-1zM4 13h1v1H4zM12 13h1v1h-1z"/>
+          <!-- Deeper ginger forehead tabby stripes -->
+          <path fill="#D9772B" d="M7 4h1v2H7zM9 4h1v2H9z"/>
+          <!-- Soft pink inner ears, nose & cheeks -->
+          <path fill="#F6A6B2" d="M4 3h1v2H4zM12 3h1v2h-1zM3 9h1v1H3zM8 9h1v1H8zM13 9h1v1h-1z"/>
+          <!-- Bright eyes with white sparkle -->
+          <path fill="#2B1D14" d="M5 7h1v1H5zM4 8h2v1H4zM12 7h1v1h-1zM11 8h2v1h-2z"/>
+          <path fill="#FFFFFF" d="M4 7h1v1H4zM11 7h1v1h-1z"/>
+          <!-- Cute kitten mouth -->
+          <path fill="#3D2B1F" d="M7 10h1v1H7zM9 10h1v1H9z"/>
+          <!-- Cozy ginger collar & bell -->
+          <path fill="#E8873A" d="M6 12h5v1H6z"/>
+          <rect x="8" y="12" width="1" height="1" fill="#FFE082"/>
+        </svg>
+        <span class="brand-status-dot"></span>
+      </span>
+      <div class="brand-text">
+        <strong>小橘助手</strong>
+        <span>Personal Agent · 日程伙伴</span>
+      </div>
+    </div>
+
     <nav class="rail-nav" aria-label="页面">
-      <a class="nav-link active" id="nav-chat" href="#/chat" aria-label="对话" title="对话" aria-current="page"><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4.5h12v9H8.5L4.5 16v-2.5H4z"/><path d="M7.5 8.5h5M7.5 11h3"/></svg><span>对话</span></a>
-      <a class="nav-link" id="nav-notes" href="#/notes" aria-label="笔记与数据" title="笔记与数据"><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3.5h8l2.5 2.5v10.5H5z"/><path d="M13 3.5V6h2.5M7.5 10h5M7.5 13h5"/></svg><span>笔记与数据</span></a>
+      <a class="nav-link active" id="nav-chat" href="#/chat" aria-label="对话" title="对话" aria-current="page">
+        <svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4.5h12v9H8.5L4.5 16v-2.5H4z"/><path d="M7.5 8.5h5M7.5 11h3"/></svg>
+        <span>对话</span>
+      </a>
+      <a class="nav-link" id="nav-notes" href="#/notes" aria-label="笔记与数据" title="笔记与数据">
+        <svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3.5h8l2.5 2.5v10.5H5z"/><path d="M13 3.5V6h2.5M7.5 10h5M7.5 13h5"/></svg>
+        <span>笔记与数据</span>
+      </a>
+      <a class="nav-link nav-pet-link" href="/pet" aria-label="桌宠视图" title="打开奶橘像素小猫桌宠视图">
+        <svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 9V4.8l3.2 2.4h4.6l3.2-2.4V9a5.5 5.5 0 0 1-11 0Z"/><circle cx="8" cy="10.2" r=".7" fill="currentColor" stroke="none"/><circle cx="12" cy="10.2" r=".7" fill="currentColor" stroke="none"/><path d="M9.2 12.1c.5.5 1.1.5 1.6 0"/></svg>
+        <span>桌宠视图</span>
+        <span class="nav-pet-arrow" aria-hidden="true">↗</span>
+      </a>
     </nav>
+
     <section class="rail-sessions" aria-label="会话列表">
       <div class="rail-sessions-header">
         <span class="eyebrow">会话</span>
@@ -15,19 +67,25 @@
       </div>
       <ul class="conversation-list" id="conversation-list"></ul>
     </section>
+
     <div class="rail-card">
       <span class="eyebrow">运行模式</span>
       <span id="mode" class="badge">连接中</span>
       <label class="sr-only" for="model-select">切换模型</label>
       <select id="model-select" class="model-select" hidden></select>
     </div>
-    <p class="rail-foot">能力实验室 · MVP</p>
+
+    <p class="rail-foot">奶橘桌宠伴行 · UTC+8</p>
   </aside>
 
   <main class="workspace">
     <section class="view chat-view" id="chat-view" aria-label="对话">
       <header class="view-header">
-        <div class="view-heading"><span class="eyebrow">Conversation</span><h1>对话</h1><p>以对话安排和查询日程，右侧同步展示结果。</p></div>
+        <div class="view-heading">
+          <span class="eyebrow">Conversation</span>
+          <h1>对话</h1>
+          <p>和小橘聊聊安排、查询或改期，右侧日历同步更新。</p>
+        </div>
         <div class="chat-header-actions">
           <select id="conversation-select" class="compact-select" aria-label="切换会话"></select>
           <select id="model-select-compact" class="compact-select compact-model-select" aria-label="切换模型" hidden></select>
@@ -35,51 +93,118 @@
           <button class="ghost-button" id="schedule-toggle" type="button" aria-controls="schedule-panel" aria-expanded="true">收起日程</button>
         </div>
       </header>
+
       <div class="chat-scroll" id="chat-scroll">
-        <div class="intro"><span class="eyebrow">从一次对话，走到重启之后</span><h2>让工作接着发生。</h2><p id="description">正在读取持久化会话。</p></div>
+        <div class="intro">
+          <span class="eyebrow">Personal Agent · 个人日程伙伴</span>
+          <h2>你好，今天有什么安排？</h2>
+          <p id="description">正在读取持久化会话。</p>
+        </div>
         <div id="messages" aria-live="polite"></div>
       </div>
+
       <div class="composer-dock">
-        <div class="composer-alerts"><p id="error" role="alert"></p><button id="retry" hidden>重试同一请求</button><button id="confirmation-shortcut" type="button" hidden></button></div>
-        <form id="composer"><label class="sr-only" for="text">消息</label><textarea id="text" maxlength="4000" required placeholder="输入消息，或试试 /note 记住这条笔记"></textarea><div class="actions"><span id="status" role="status">连接中</span><button id="cancel" type="button">取消本轮</button><button id="send" type="submit">发送消息 <span aria-hidden="true">↗</span></button></div></form>
-        <p class="composer-hint">离线演示命令与运行信息在 <a href="#/notes">笔记与数据</a>；日程统一按 UTC+8 显示。</p>
+        <div class="composer-alerts">
+          <p id="error" role="alert"></p>
+          <button id="retry" type="button" hidden>重试同一请求</button>
+          <button id="confirmation-shortcut" type="button" hidden></button>
+        </div>
+        <form id="composer">
+          <label class="sr-only" for="text">消息</label>
+          <textarea id="text" maxlength="4000" required placeholder="输入消息安排日程，或试试 /note 记住这条笔记（Enter 发送，Shift+Enter 换行）"></textarea>
+          <div class="actions">
+            <span id="status" role="status">连接中</span>
+            <button id="cancel" type="button">取消本轮</button>
+            <button id="send" type="submit">发送消息 <span aria-hidden="true">↗</span></button>
+          </div>
+        </form>
+        <p class="composer-hint">Enter 发送 · Shift+Enter 换行 · 离线演示命令在 <a href="#/notes">笔记与数据</a> · 日程统一按 UTC+8 显示。</p>
       </div>
     </section>
 
     <section class="view notes-view" id="notes-view" aria-label="笔记与数据" hidden>
-      <header class="view-header"><div class="view-heading"><span class="eyebrow">Library</span><h1>笔记与数据</h1><p>持久化内容、后台任务与运行信息集中在这里。</p></div><button class="ghost-button" id="schedule-toggle-notes" type="button" aria-controls="schedule-panel" aria-expanded="true">收起日程</button></header>
-      <div class="notes-scroll"><div class="notes-grid">
-        <section class="panel"><h2>持久化笔记</h2><p id="note" class="note-body">暂无笔记</p><p class="hint">由 save_note 工具写入，跨会话保存在本地业务库。</p></section>
-        <section class="panel"><h2>后台计时</h2><p class="hint">创建十秒任务，在服务重启后继续。取消对话不会取消后台任务。</p><button id="timer">创建十秒计时</button><ul id="timers"></ul></section>
-        <section class="panel"><h2>试试能力边界</h2>
-          <dl>
-            <dt>/note 内容</dt><dd>调用工具保存笔记</dd>
-            <dt>/calendar JSON</dt><dd>新增日程，字段 title、start、end、timeZone。默认固定 UTC+8（+08:00），时间含时区偏移，例如 2026-11-06T15:00:00+08:00。</dd>
-            <dd>相对日期可用 <code>when</code> 对象。复制这条命令可创建明天 20:10 开始、持续 60 分钟的日程。</dd>
-            <dd><code>/calendar {"title":"项目评审", <wbr>"when":{"day":"tomorrow", <wbr>"time":"20:10", <wbr>"durationMinutes":60}}</code></dd>
-            <dt>/events JSON</dt><dd>按 start、end 查询日程</dd>
-            <dt>/update JSON</dt><dd>修改已有日程，eventId 为查询返回的 ID。改期也可传入 <code>when</code>。</dd>
-            <dt>/delete JSON</dt><dd>删除已有日程，传入 eventId。</dd>
-            <dt>/now</dt><dd>调用 get_current_time 返回当前时间和今明后天的日期</dd>
-            <dt>/slow 内容</dt><dd>十秒工具，可取消或重启恢复</dd>
-            <dt>/fail</dt><dd>观察工具失败及后续对话</dd>
-          </dl>
-          <p class="hint">以上命令仅适用于离线演示。真实模型模式请用自然语言。</p>
-        </section>
-        <section class="panel meta"><h2>运行信息</h2><p id="identity"></p><p id="counts"></p><p class="hint">单用户、多会话，日程与笔记独立保存于本机业务库。此 MVP 尚未连接 MCP。</p></section>
-      </div></div>
+      <header class="view-header">
+        <div class="view-heading">
+          <span class="eyebrow">Library</span>
+          <h1>笔记与数据</h1>
+          <p>持久化笔记、后台计时、离线演示命令与运行信息集中在这里。</p>
+        </div>
+        <button class="ghost-button" id="schedule-toggle-notes" type="button" aria-controls="schedule-panel" aria-expanded="true">收起日程</button>
+      </header>
+      <div class="notes-scroll">
+        <div class="notes-grid">
+          <section class="panel">
+            <h2>持久化笔记</h2>
+            <p id="note" class="note-body">暂无笔记</p>
+            <p class="hint">由 save_note 工具写入，跨会话保存在本地业务库。</p>
+          </section>
+
+          <section class="panel">
+            <h2>后台计时</h2>
+            <p class="hint">创建十秒任务，在服务重启后继续。取消对话不会取消后台任务。</p>
+            <button id="timer" type="button">创建十秒计时</button>
+            <ul id="timers"></ul>
+          </section>
+
+          <section class="panel panel-commands">
+            <h2>试试能力边界</h2>
+            <dl>
+              <dt>/note 内容</dt>
+              <dd>调用工具保存笔记</dd>
+              <dt>/calendar JSON</dt>
+              <dd>新增日程，字段 title、start、end、timeZone。默认固定 UTC+8（+08:00），时间含时区偏移，例如 2026-11-06T15:00:00+08:00。</dd>
+              <dd>相对日期可用 <code>when</code> 对象。复制这条命令可创建明天 20:10 开始、持续 60 分钟的日程。</dd>
+              <dd><code>/calendar {"title":"项目评审", <wbr>"when":{"day":"tomorrow", <wbr>"time":"20:10", <wbr>"durationMinutes":60}}</code></dd>
+              <dt>/events JSON</dt>
+              <dd>按 start、end 查询日程</dd>
+              <dt>/update JSON</dt>
+              <dd>修改已有日程，eventId 为查询返回的 ID。改期也可传入 <code>when</code>。</dd>
+              <dt>/delete JSON</dt>
+              <dd>删除已有日程，传入 eventId。</dd>
+              <dt>/now</dt>
+              <dd>调用 get_current_time 返回当前时间和今明后天的日期</dd>
+              <dt>/slow 内容</dt>
+              <dd>十秒工具，可取消或重启恢复</dd>
+              <dt>/fail</dt>
+              <dd>观察工具失败及后续对话</dd>
+            </dl>
+            <p class="hint">以上命令仅适用于离线演示。真实模型模式请用自然语言。</p>
+          </section>
+
+          <section class="panel meta">
+            <h2>运行信息</h2>
+            <p id="identity"></p>
+            <p id="counts"></p>
+            <p class="hint">单用户、多会话，日程与笔记独立保存于本机业务库。此 MVP 尚未连接 MCP。</p>
+          </section>
+        </div>
+      </div>
     </section>
   </main>
 
   <aside class="schedule" id="schedule-panel" aria-label="日程侧边栏">
-    <header class="schedule-header"><div><span class="eyebrow">Schedule</span><h2>我的日程</h2></div><button class="icon-button" id="schedule-close" type="button" aria-label="收起日程" aria-controls="schedule-panel">×</button></header>
+    <header class="schedule-header">
+      <div>
+        <span class="eyebrow">Schedule</span>
+        <h2>我的日程</h2>
+      </div>
+      <button class="icon-button" id="schedule-close" type="button" aria-label="收起日程" aria-controls="schedule-panel">×</button>
+    </header>
     <div class="schedule-body">
       <p id="calendar-zone" class="hint"></p>
-      <div class="calendar-card"><div id="calendar"></div></div>
+      <div class="calendar-card">
+        <div id="calendar"></div>
+      </div>
       <p id="calendar-error" role="status"></p>
       <p id="calendar-detail" role="status"></p>
-      <section id="confirmation-panel" hidden aria-labelledby="confirmation-title" tabindex="-1"><h3 id="confirmation-title">待确认日程</h3><p>以下操作与已有安排重叠，尚未执行。请逐项核对创建或修改的内容及影响。</p><p id="confirmation-status" role="status"></p><div id="calendar-confirmations"></div></section>
+      <section id="confirmation-panel" hidden aria-labelledby="confirmation-title" tabindex="-1">
+        <h3 id="confirmation-title">待确认日程</h3>
+        <p>以下操作与已有安排重叠，尚未执行。请逐项核对创建或修改的内容及影响。</p>
+        <p id="confirmation-status" role="status"></p>
+        <div id="calendar-confirmations"></div>
+      </section>
     </div>
   </aside>
 </div>
-</body></html>
+</body>
+</html>

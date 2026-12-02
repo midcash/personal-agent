@@ -25,6 +25,7 @@ import type {PersonalStore} from './personal-store.ts';
 const repoRoot = path.resolve(import.meta.dirname, '..');
 const assets = new Map([
   ['/style.css', path.join(import.meta.dirname, 'style.css')],
+  ['/pet.css', path.join(import.meta.dirname, 'pet.css')],
   ['/fullcalendar.js', path.join(repoRoot, 'node_modules/fullcalendar/index.global.min.js')],
   ['/calendar-zh-cn.js', path.join(repoRoot, 'node_modules/@fullcalendar/core/locales/zh-cn.global.min.js')],
   ['/luxon.js', path.join(repoRoot, 'node_modules/luxon/build/global/luxon.min.js')],
@@ -248,6 +249,15 @@ export function createHttpServer(harness: Harness, root: Conversation, metadata:
           'Content-Type': 'text/html; charset=utf-8',
           'Cache-Control': 'no-store',
           'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'",
+        });
+        return res.end(html);
+      }
+      if (req.method === 'GET' && pathname === '/pet') {
+        const html = fs.readFileSync(path.join(import.meta.dirname, 'pet.html'));
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'",
         });
         return res.end(html);
       }

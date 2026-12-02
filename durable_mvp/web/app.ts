@@ -14,7 +14,10 @@ let healthy = false;
 let current: State | undefined;
 let refreshId = 0;
 let connectionError = false;
+let renderedAppState = '';
 
+const appRoot = element('app');
+const composerForm = element('composer', HTMLFormElement);
 const composerText = element('text', HTMLTextAreaElement);
 const calendar = setupCalendar(id => queuePrompt('确认重叠 ' + id));
 const layout = setupLayout(calendar.resize);
@@ -93,6 +96,23 @@ function controls() {
   else if (pending) confirmationStatus = '有未确认提交的请求，请先重试同一请求。';
   else if (sending || current?.busy) confirmationStatus = '正在处理会话，完成后可确认。';
   calendar.setConfirmationControls(!canQueuePrompt(), confirmationStatus, current?.calendar.pending);
+
+  const hasPendingConfirmations = Object.values(current?.calendar.pending ?? {}).some(item => !item.result);
+  const mascotState = !healthy
+    ? 'disconnected'
+    : (sending || current?.busy)
+      ? 'busy'
+      : (hasPendingConfirmations || !!pending)
+        ? 'pending'
+        : 'ready';
+  if (mascotState !== renderedAppState) {
+    renderedAppState = mascotState;
+    appRoot.dataset.state = mascotState;
+    appRoot.classList.toggle('state-ready', mascotState === 'ready');
+    appRoot.classList.toggle('state-busy', mascotState === 'busy');
+    appRoot.classList.toggle('state-pending', mascotState === 'pending');
+    appRoot.classList.toggle('state-disconnected', mascotState === 'disconnected');
+  }
 }
 
 async function refresh() {
@@ -208,9 +228,33 @@ async function submit(prompt: Prompt) {
   }
 }
 
-element('composer').addEventListener('submit', event => {
+composerForm.addEventListener('submit', event => {
   event.preventDefault();
   queuePrompt(composerText.value);
+});
+composerText.addEventListener('keydown', event => {
+  if (
+    event.key !== 'Enter' ||
+    event.shiftKey ||
+    event.ctrlKey ||
+    event.altKey ||
+    event.metaKey ||
+    event.isComposing
+  ) {
+    return;
+  }
+  event.preventDefault();
+  if (composerText.value.trim()) {
+    composerForm.requestSubmit();
+  }
+});
+window.addEventListener('storage', event => {
+  if (event.key !== conversationKey || !healthy || sending || pending) return;
+  const synced = readSavedConversationId();
+  if (synced !== undefined && synced !== activeConversationId) {
+    activeConversationId = synced;
+    void refresh();
+  }
 });
 element('retry').onclick = () => { if (pending) void submit(pending); };
 element('new-conversation').onclick = () => { void handleCreateConversation(); };
