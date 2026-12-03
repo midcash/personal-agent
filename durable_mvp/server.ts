@@ -145,7 +145,7 @@ if (storedMode && storedMode !== options.mode) {
   lockDb.close();
   throw new Error('Cannot mix offline and real-model mode in the same --data directory; use a separate --data directory');
 }
-const extension = createAgentExtension(event, personalStore);
+const extension = createAgentExtension(event, personalStore, {offline});
 const registry = createRegistry();
 registry.install(extension);
 const storage = await openNodeSqliteStorage(path.join(folder, 'session.sqlite'));

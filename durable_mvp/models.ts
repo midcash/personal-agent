@@ -2,13 +2,14 @@ import {createModels} from '@earendil-works/pi-ai/models';
 import {deepseekProvider} from '@earendil-works/pi-ai/providers/deepseek';
 import {fauxProvider, fauxAssistantMessage, fauxToolCall, type FauxResponseFactory}
   from '@earendil-works/pi-ai/providers/faux';
-import type {ModelRef} from '@earendil-works/pi-durable';
+import type {JsonObject, ModelRef} from '@earendil-works/pi-durable';
 
-const calendarCommands: ReadonlyMap<string, string> = new Map([
+const jsonCommands: ReadonlyMap<string, string> = new Map([
   ['/calendar', 'create_calendar_event'],
   ['/events', 'list_calendar_events'],
   ['/update', 'update_calendar_event'],
   ['/delete', 'delete_calendar_event'],
+  ['/ego', 'ego_browser'],
 ]);
 
 const demoCommands: ReadonlyMap<string, string> = new Map([
@@ -16,6 +17,18 @@ const demoCommands: ReadonlyMap<string, string> = new Map([
   ['/slow', 'slow_echo'],
   ['/fail', 'fail_demo'],
 ]);
+
+function parseOptionalJsonObject(raw: string): JsonObject | null {
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as JsonObject;
+    }
+  } catch {
+    // Not a JSON object.
+  }
+  return null;
+}
 
 const respondOffline: FauxResponseFactory = request => {
   const index = request.messages.findLastIndex(message => message.role === 'user');
@@ -40,10 +53,26 @@ const respondOffline: FauxResponseFactory = request => {
     }
     return fauxAssistantMessage('请提供有效 JSON 参数；离线模式不具备自然语言理解能力。');
   }
-  const calendarTool = calendarCommands.get(command);
-  if (calendarTool) {
+  if (command === '/search') {
+    const rawArgs = rest.join(' ').trim();
+    const parsed = parseOptionalJsonObject(rawArgs);
+    return fauxAssistantMessage(
+      fauxToolCall('web_search', parsed ?? {query: rawArgs}),
+      {stopReason: 'toolUse'},
+    );
+  }
+  if (command === '/fetch') {
+    const rawArgs = rest.join(' ').trim();
+    const parsed = parseOptionalJsonObject(rawArgs);
+    return fauxAssistantMessage(
+      fauxToolCall('web_fetch', parsed ?? {url: rawArgs}),
+      {stopReason: 'toolUse'},
+    );
+  }
+  const jsonTool = jsonCommands.get(command);
+  if (jsonTool) {
     try {
-      return fauxAssistantMessage(fauxToolCall(calendarTool, JSON.parse(rest.join(' '))), {stopReason: 'toolUse'});
+      return fauxAssistantMessage(fauxToolCall(jsonTool, JSON.parse(rest.join(' '))), {stopReason: 'toolUse'});
     } catch {
       return fauxAssistantMessage('请提供有效 JSON 参数；离线模式不具备自然语言理解能力。');
     }

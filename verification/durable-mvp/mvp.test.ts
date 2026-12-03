@@ -1139,4 +1139,31 @@ describe('durable-mvp', () => {
     assert.equal(status, 202);
     assert.equal((await host.wait()).note, '分块中文');
   });
+
+  test('offline host rejects /search, /fetch, and /ego without hanging', async () => {
+    await host.prompt('/search Node.js 22', 'offline-search');
+    let state = await host.wait();
+    assert.ok(state.messages.some(m => m.role === 'assistant' && m.calls.includes('web_search')));
+    assert.equal(lastToolResult(state).error, true);
+    assert.match(lastToolResult(state).text, /Offline mode blocks outbound network/i);
+    assert.match(state.messages[state.messages.length - 1].text, /工具失败/);
+
+    await host.prompt('/fetch https://example.com', 'offline-fetch');
+    state = await host.wait();
+    assert.ok(state.messages.some(m => m.role === 'assistant' && m.calls.includes('web_fetch')));
+    assert.equal(lastToolResult(state).error, true);
+    assert.match(lastToolResult(state).text, /Offline mode blocks outbound network/i);
+    assert.match(state.messages[state.messages.length - 1].text, /工具失败/);
+
+    await host.prompt(
+      '/ego ' + JSON.stringify({action: 'open', url: 'https://example.com'}),
+      'offline-ego',
+    );
+    state = await host.wait();
+    assert.ok(state.messages.some(m => m.role === 'assistant' && m.calls.includes('ego_browser')));
+    assert.equal(lastToolResult(state).error, true);
+    assert.match(lastToolResult(state).text, /Offline mode/i);
+    assert.match(state.messages[state.messages.length - 1].text, /工具失败/);
+    assert.deepEqual(state.counts, {model: 6, tool: 3});
+  });
 });

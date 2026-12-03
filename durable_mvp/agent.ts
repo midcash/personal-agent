@@ -13,7 +13,9 @@ import {
 import {calendarTools} from './calendar.ts';
 import {DEFAULT_TIME_ZONE, nowInDefaultZone} from './calendar-time.ts';
 import {Fired} from './documents.ts';
+import {egoTools, WEB_AND_EGO_PROMPT_GUIDANCE, type EgoToolDeps} from './ego-tool.ts';
 import type {PersonalStore} from './personal-store.ts';
+import {webTools, type WebToolsDeps} from './web-tools.ts';
 
 type TimerInput = {until: number; conversationId: ConversationId};
 type TimerPhase = {phase: 'arm'} | {phase: 'fire'};
@@ -33,7 +35,16 @@ export const Timer = defineTask<TimerInput, TimerPhase, string>({
     () => ({status: 'terminal', outcome: {status: 'aborted'}}), context),
 });
 
-export const instructions = '你是个人日程能力验证助手。用中文回答。支持读取、新增、修改、改期和删除单次定时日程。修改或删除前先查询并使用已有日程 ID，匹配不唯一先追问；修改保留未指定字段，改期保留时长，优先直接修改而非先删后建。新增信息不足先追问，不擅自补全时间或时长。重叠必须寻求用户确认，提示使用页面确认按钮。只声称工具已成功执行的结果。不支持重复日程或提醒。';
+export const instructions =
+  '你是个人助手，支持个人日程管理与公开网页信息查询。用中文回答。' +
+  '日程方面支持读取、新增、修改、改期和删除单次定时日程。修改或删除前先查询并使用已有日程 ID，匹配不唯一先追问；修改保留未指定字段，改期保留时长，优先直接修改而非先删后建。新增信息不足先追问，不擅自补全时间或时长。重叠必须寻求用户确认，提示使用页面确认按钮。不支持重复日程或提醒。' +
+  '网页查询方面支持 web_search、web_fetch 与受限白名单降级工具 ego_browser，遵循先搜索、再静态抓取、仅在受阻或需要登录/交互时降级浏览器。只声称工具已成功执行的结果。';
+
+export interface AgentExtensionOptions {
+  readonly offline?: boolean;
+  readonly webDeps?: WebToolsDeps;
+  readonly egoDeps?: EgoToolDeps;
+}
 
 export function defaultConversationAgent(model: ModelRef, extension: Extension): AgentChange {
   return {model, extensions: [extension], thinkingLevel: 'off', instructions};
@@ -42,7 +53,11 @@ export function defaultConversationAgent(model: ModelRef, extension: Extension):
 const NOTEBOOK_PROMPT_LIMIT = 4000;
 const READ_NOTE_MAX_CHARS = 8000;
 
-export function createAgentExtension(event: (kind: 'tool') => void, store?: PersonalStore) {
+export function createAgentExtension(
+  event: (kind: 'tool') => void,
+  store?: PersonalStore,
+  options?: AgentExtensionOptions,
+) {
   const readNote = defineTool({
     name: 'read_note',
     description: `Read the persistent notebook with bounded pagination (up to ${READ_NOTE_MAX_CHARS} Unicode characters per call). Pass offset (code-point index) and optional limit to read subsequent chunks of long notes.`,
@@ -107,10 +122,27 @@ export function createAgentExtension(event: (kind: 'tool') => void, store?: Pers
       throw new Error('演示工具失败');
     },
   });
+  const webDeps: WebToolsDeps | undefined =
+    options?.offline !== undefined || options?.webDeps
+      ? {...options?.webDeps, offline: Boolean(options?.offline || options?.webDeps?.offline)}
+      : undefined;
+  const egoDeps: EgoToolDeps | undefined =
+    options?.offline !== undefined || options?.egoDeps
+      ? {...options?.egoDeps, offline: Boolean(options?.offline || options?.egoDeps?.offline)}
+      : undefined;
+
   return defineExtension({
     name: 'mvp',
     tasks: [Timer],
-    tools: [readNote, saveNote, slowEcho, failDemo, ...calendarTools(event, store)],
+    tools: [
+      readNote,
+      saveNote,
+      slowEcho,
+      failDemo,
+      ...calendarTools(event, store),
+      ...webTools(event, webDeps),
+      ...egoTools(event, egoDeps),
+    ],
     sections: [
       section('notebook', () => {
         const text = store?.getNote() ?? '';
@@ -120,6 +152,7 @@ export function createAgentExtension(event: (kind: 'tool') => void, store?: Pers
           : text;
         return 'Current notebook: ' + JSON.stringify(preview);
       }),
+      section('web-and-ego', () => WEB_AND_EGO_PROMPT_GUIDANCE),
       section('calendar-clock', async () =>
         `Current time (UTC+8): ${nowInDefaultZone()}. ` +
         `Default calendar timezone is fixed UTC+8 (${DEFAULT_TIME_ZONE}, offset +08:00), including relative dates and unqualified user times. ` +

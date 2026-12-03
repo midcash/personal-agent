@@ -41,6 +41,16 @@ node durable_mvp/server.ts --data C:/path/to/new-mvp-store --port 8765
 
 相同 HTTP 请求 ID 沿用提交去重；日程、`calendar_operations` 工具幂等键（`conversationId:taskId:callId`）与待确认状态 `calendar_pending` 在 `personal.sqlite` 同一事务提交，恢复重放返回原结果。确认候选保存原日程 ID 和最终结果，重复确认也不会新增事件。新请求表达相同内容不会自动视为重复，而会走重叠确认。取消了原有的 200 条日程与 200 次请求硬上限，改用索引表与滑动窗口清理旧幂等记录（默认保留最近 2000 条请求去重、1000 条工具操作缓存、500 条已结束确认记录）。
 
+### 网页搜索、抓取与 Ego Lite 浏览器降级
+
+除个人日程外，Agent 注册了三个公开网页与浏览器工具（遵循 `web_search` → `web_fetch` → `ego_browser` 三级递进策略，均在离线模式下禁用外网与子进程拉起）：
+
+- **`web_search`**（[网页工具](durable_mvp/web-tools.ts)）：纯 Node 22/TS 多引擎免费搜索适配器（参考 `open-webSearch` 多引擎设计，无需 Docker、Python、原生二进制或商业 API Key），支持白名单引擎 `auto`（默认按语言在 Bing / DuckDuckGo / Baidu 之间自动降级）、`bing`、`duckduckgo`、`baidu`、`hackernews`，限制查询长度、返回条数（1–10）与请求超时。
+- **`web_fetch`**（[网页工具](durable_mvp/web-tools.ts)）：使用 Node 22 内置 `http`/`https` 固定 IP 传输层 + `defuddle`（MIT）+ `linkedom`（ISC）抓取公开 `http`/`https` 页面并转换为干净 Markdown，支持按 `offset` / `maxChars` 分页读取。内置 SSRF 防护：拦截非 `http`/`https` 协议、凭据 URL、`localhost`/内网域名、环回/私网/链路本地/云元数据 IPv4 与 IPv6；在首次请求与每次手动重定向前解析并校验全部 DNS 记录，并在建连时通过自定义 `lookup` 直接固定已校验 IP（同时保留原始 `Host` 头与 HTTPS SNI），避免校验与建连之间的 DNS-rebinding TOCTOU；同时限制整请求超时与响应体字节上限。遇到 HTTP 401/403/429、Cloudflare/反爬质询或空白/纯 JS SPA 页面时，返回结构化 `fallback_suggested` 提示建议改用 `ego_browser`。
+- **`ego_browser`**（[Ego 浏览器工具](durable_mvp/ego-tool.ts)）：面向本机 Ego Lite（`ego-browser`）的受限动作白名单降级工具（`open`/`snapshot`/`read_text`/`click`/`fill`/`press`/`scroll`/`tabs`/`hand_off`/`close`），仅在 `web_fetch` 受阻、需要登录态或必须页面交互时调用。项目不启用 `pi-durable` 内置任意 PowerShell/Bash 执行工具；`ego_browser` 使用 `spawn(..., { shell: false })` 与结构化 JSON 参数输入（无命令行拼接），标记为 `replay: 'unsafe'` 且串行执行；遇到登录、验证码/人机验证或二次验证时调用 `hand_off` 交由用户在浏览器中完成。其 SSRF 防护包括：`open` 前在 Node 侧做 DNS 预检（默认拒绝私网/环回/保留地址，且即便开启 `allowPrivateUrls` 也始终拒绝云元数据地址）、在浏览器侧通过 CDP `Network.setBlockedURLs` 拦截受限子资源请求，以及在导航/点击/弹窗后校验落地 URL 与 DNS，命中受限目标时立即将标签页撤离至 `about:blank` 并拒绝读取任何页面内容。已知边界：当前本机 Ego Lite（`ego-browser` 0.6.x）未暴露 Playwright `page.route()` 且串行化单页 CDP 调用，而 Chromium 的 `Network.setBlockedURLs` 仅作用于子资源而非顶层文档导航，因此公开 URL 的顶层 HTTP 30x 内网重定向或 Node 预检与 Chromium 自有解析之间的 DNS rebinding 仍可能在页面撤离前发出该次顶层请求，但正文提取会被阻断。
+
+离线模式额外提供 `/search <关键词或 JSON>`、`/fetch <URL 或 JSON>` 与 `/ego <JSON>` 指令用于验证参数校验与离线拦截（离线模式下会直接拒绝外网与浏览器拉起）。
+
 ### 真实模型（主动选择，可能产生费用）
 
 在本地 `.env` 或环境变量配置 `DEEPSEEK_API_KEY`、`DEEPSEEK_MODEL` 和可选的 `DEEPSEEK_BASE_URL`：
@@ -63,7 +73,7 @@ npm.cmd run check:real
 
 - [宿主入口](durable_mvp/server.ts) 组装 Pi Durable、SQLite 和服务生命周期，[HTTP](durable_mvp/http.ts) 提供静态资源和应用接口，[环境加载](durable_mvp/env.ts) 负责白名单 `.env` 读取。
 - [Agent](durable_mvp/agent.ts) 定义提示、工具和后台任务，[模型](durable_mvp/models.ts) 选择真实或离线模型，[业务存储](durable_mvp/personal-store.ts) 维护独立开放 schema 的 `personal.sqlite`（日程、确认态、笔记与请求去重），[文档](durable_mvp/documents.ts) 定义运行时会话元信息与后台计时文档。
-- [日历](durable_mvp/calendar.ts) 实现查询、变更、重叠确认和事务去重，[时间](durable_mvp/calendar-time.ts) 负责时区、时钟和相对日期解析。
+- [日历](durable_mvp/calendar.ts) 实现查询、变更、重叠确认和事务去重，[时间](durable_mvp/calendar-time.ts) 负责时区、时钟和相对日期解析，[网页工具](durable_mvp/web-tools.ts) 实现 `web_search` 与带 SSRF 防护和 Defuddle Markdown 提取的 `web_fetch`，[Ego 浏览器工具](durable_mvp/ego-tool.ts) 实现受限白名单 `ego_browser` 降级调用。
 - [页面](durable_mvp/index.html)、[交互](durable_mvp/web/app.ts)、[样式](durable_mvp/style.css) 源码位于同一目录。Node 22 直接运行服务端 TypeScript，浏览器使用 npm 构建出的原生 ES 模块。修改浏览器代码后重新运行 `npm.cmd run build`。
 - [检查脚本](scripts/check.ts) 运行文档引用校验、TypeScript 类型检查/构建与全部 `node --test` 用例；[真实模型检查](verification/durable-mvp/real-model.check.ts) 提供按需触发的有界 DeepSeek S01/S04/S05 验收入口。
 - [本轮验收](verification/durable-mvp/README.md)：运行方式、断言和浏览器观察。
