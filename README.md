@@ -77,6 +77,23 @@ Pi Durable、pi-ai 和 chord 精确锁定 1.4.0；Durable 是实验性 API。只
 
 不包含多用户、生产级运行预算、备份、数据库迁移或 MCP。
 
+## 像素小猫桌宠（Desktop Pet）
+
+除浏览器访问外，仓库提供基于 Electron 的透明置顶像素小猫桌宠壳（依赖独立安装在 `desktop/`，不影响根目录 `npm ci --ignore-scripts` 与 `npm run check`）。桌宠会自动拉起本地 `durable_mvp/server.ts`，并在退出时清理后端进程释放数据目录锁；详细参数见 [桌面壳说明](desktop/README.md)。
+
+首次安装桌面壳依赖（需要 Node 22.19+ 与 npm）：
+
+```powershell
+npm.cmd run pet:install
+```
+
+启动离线合成模式桌宠，或主动选择真实 DeepSeek 模型桌宠（真实模式按上节说明读取 `.env` 并可能产生费用）：
+
+```powershell
+npm.cmd run pet
+npm.cmd run pet:deepseek
+```
+
 ## 默认离线检查
 
 安装根目录依赖后，运行默认离线检查：

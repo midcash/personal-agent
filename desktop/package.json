@@ -1,0 +1,14 @@
+{
+  "name": "personal-agent-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "main.mjs",
+  "scripts": {
+    "start": "electron ."
+  },
+  "dependencies": {
+    "electron": "40.10.2",
+    "personal-agent": "file:.."
+  }
+}
