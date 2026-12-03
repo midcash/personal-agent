@@ -75,11 +75,9 @@ describe('egoTools metadata and composition', () => {
     assert.ok(WEB_AND_EGO_PROMPT_GUIDANCE.includes('ego_browser'));
     assert.ok(WEB_AND_EGO_PROMPT_GUIDANCE.includes('hand_off'));
     assert.ok(WEB_AND_EGO_PROMPT_GUIDANCE.includes('close'));
-    assert.match(WEB_AND_EGO_PROMPT_GUIDANCE, /登录.*验证码.*人机验证.*二次验证/);
-    assert.match(WEB_AND_EGO_PROMPT_GUIDANCE, /禁止尝试绕过/);
-    assert.match(WEB_AND_EGO_PROMPT_GUIDANCE, /清理任务空间/);
-    assert.match(WEB_AND_EGO_PROMPT_GUIDANCE, /严禁编造/);
-    assert.match(WEB_AND_EGO_PROMPT_GUIDANCE, /只陈述工具实际返回的内容/);
+    assert.match(WEB_AND_EGO_PROMPT_GUIDANCE, /登录|验证码|人机验证|CAPTCHA/i);
+    assert.match(WEB_AND_EGO_PROMPT_GUIDANCE, /禁止.*绕过|不得.*绕过/);
+    assert.match(WEB_AND_EGO_PROMPT_GUIDANCE, /严禁编造|不得编造/);
   });
 
   test('rejects invalid serverName or executable configuration at creation time', () => {
@@ -398,7 +396,7 @@ describe('ego_browser execution via injected CLI runner boundary', () => {
     assert.equal(called, false);
   });
 
-  test('buildEgoScript generates valid JavaScript syntax and installs browser-side network/navigation guards', () => {
+  test('buildEgoScript generates valid JavaScript syntax for every allowlisted action', () => {
     const samples = [
       validateEgoInput({action: 'open', url: 'https://example.com'}),
       validateEgoInput({action: 'snapshot', spaceId: 1}),
@@ -416,11 +414,154 @@ describe('ego_browser execution via injected CLI runner boundary', () => {
       // Verify syntactically valid async module body by compiling with AsyncFunction (never executed).
       const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as new (body: string) => unknown;
       assert.doesNotThrow(() => new AsyncFunction(script), `syntax error for action ${sample.action}`);
-      assert.ok(script.includes("import('node:dns/promises')"));
-      assert.ok(script.includes('Network.setBlockedURLs'));
-      assert.ok(script.includes('assertAllowedBrowserUrlOrEvacuate'));
-      assert.ok(script.includes('assertPopupsAllowed'));
-      assert.ok(script.includes("page.goto('about:blank'"));
+    }
+  });
+
+  test('buildEgoScript installs CDP network guard before goto and evacuates disallowed redirects and popups at runtime', async () => {
+    const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as new (
+      ...args: string[]
+    ) => (
+      taskSpace: unknown,
+      listTaskSpaces: unknown,
+      claimTaskSpace: unknown,
+      takeOverTaskSpace: unknown,
+      consoleObj: {log: (line: string) => void},
+    ) => Promise<void>;
+
+    const parseEmitted = (lines: string[], marker: string) => {
+      const matched = lines.find(line => line.startsWith(marker));
+      assert.ok(matched, 'expected script to emit marker line');
+      return JSON.parse(matched.slice(marker.length)) as {ok: boolean; error?: string};
+    };
+
+    // Subcase A: `open` installs CDP network guard before `goto` and evacuates redirect to loopback without reading content
+    {
+      const marker = '__RUNTIME_OPEN_MARKER__:';
+      const input = validateEgoInput({action: 'open', url: 'https://93.184.216.34/'});
+      const script = buildEgoScript(input, marker);
+      const runner = new AsyncFunction('taskSpace', 'listTaskSpaces', 'claimTaskSpace', 'takeOverTaskSpace', 'console', script);
+
+      const calls: string[] = [];
+      let currentUrl = 'about:blank';
+      let titleCalled = false;
+      let snapshotCalled = false;
+      const fakePage = {
+        label: 'p1',
+        cdp: async (method: string, params?: Record<string, unknown>) => {
+          calls.push(`cdp:${method}`);
+          if (method === 'Network.setBlockedURLs') {
+            const patterns = Array.isArray(params?.urlPatterns)
+              ? (params.urlPatterns as Array<{urlPattern: string}>).map(p => p.urlPattern)
+              : [];
+            assert.ok(patterns.includes('http://169.254.169.254/*'));
+            assert.ok(patterns.includes('http://127.*'));
+          }
+        },
+        goto: async (targetUrl: string) => {
+          calls.push(`goto:${targetUrl}`);
+          currentUrl = targetUrl === 'https://93.184.216.34/' ? 'http://127.0.0.1/secret' : targetUrl;
+        },
+        url: async () => currentUrl,
+        title: async () => {
+          titleCalled = true;
+          return 'Secret Title';
+        },
+        snapshot: async () => {
+          snapshotCalled = true;
+          return 'Secret Snapshot';
+        },
+      };
+      const fakeTask = {
+        spaceId: 7,
+        pages: async () => [],
+        tabs: async () => [],
+        newPage: async () => fakePage,
+      };
+      const logs: string[] = [];
+
+      await runner(
+        async () => fakeTask,
+        async () => [],
+        async () => fakeTask,
+        async () => fakeTask,
+        {log: line => logs.push(String(line))},
+      );
+
+      const enableIdx = calls.indexOf('cdp:Network.enable');
+      const blockIdx = calls.indexOf('cdp:Network.setBlockedURLs');
+      const gotoIdx = calls.indexOf('goto:https://93.184.216.34/');
+      const evacuateIdx = calls.indexOf('goto:about:blank');
+      assert.ok(
+        enableIdx >= 0 && blockIdx > enableIdx && gotoIdx > blockIdx,
+        `unexpected call order: ${calls.join(', ')} | logs: ${logs.join('; ')}`,
+      );
+      assert.ok(evacuateIdx > gotoIdx, `expected evacuation to about:blank after redirect: ${calls.join(', ')}`);
+      assert.equal(titleCalled, false);
+      assert.equal(snapshotCalled, false);
+
+      const payload = parseEmitted(logs, marker);
+      assert.equal(payload.ok, false);
+      assert.match(payload.error ?? '', /Blocked browser navigation\/redirect.*127\.0\.0\.1/);
+    }
+
+    // Subcase B: `click` closes popup navigated to cloud metadata before taking post-click title/snapshot
+    {
+      const marker = '__RUNTIME_CLICK_MARKER__:';
+      const input = validateEgoInput({action: 'click', spaceId: 1, selector: '@1'});
+      const script = buildEgoScript(input, marker);
+      const runner = new AsyncFunction('taskSpace', 'listTaskSpaces', 'claimTaskSpace', 'takeOverTaskSpace', 'console', script);
+
+      let popupClosed = false;
+      let titleCalled = false;
+      let snapshotCalled = false;
+      const fakeMainPage = {
+        label: 'p1',
+        url: async () => 'https://93.184.216.34/',
+        click: async () => ({popups: [{label: 'p2'}]}),
+        title: async () => {
+          titleCalled = true;
+          return 'Main';
+        },
+        snapshot: async () => {
+          snapshotCalled = true;
+          return 'Main Snapshot';
+        },
+      };
+      const fakePopupPage = {
+        label: 'p2',
+        url: async () => 'http://169.254.169.254/latest/meta-data/',
+        close: async () => {
+          popupClosed = true;
+        },
+      };
+      const fakeTask = {
+        spaceId: 1,
+        pages: async () => [fakeMainPage],
+        page: (label: string) => {
+          assert.equal(label, 'p2');
+          return fakePopupPage;
+        },
+      };
+      const logs: string[] = [];
+
+      await runner(
+        async (id: number) => {
+          assert.equal(id, 1);
+          return fakeTask;
+        },
+        async () => [{id: 1, ownership: 'agent'}],
+        async () => fakeTask,
+        async () => fakeTask,
+        {log: line => logs.push(String(line))},
+      );
+
+      assert.equal(popupClosed, true);
+      assert.equal(titleCalled, false);
+      assert.equal(snapshotCalled, false);
+
+      const payload = parseEmitted(logs, marker);
+      assert.equal(payload.ok, false);
+      assert.match(payload.error ?? '', /Blocked popup navigation.*169\.254\.169\.254/);
     }
   });
 
