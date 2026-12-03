@@ -22,7 +22,9 @@
     "@earendil-works/pi-ai": "1.4.0",
     "@earendil-works/pi-durable": "1.4.0",
     "@fullcalendar/luxon3": "6.1.20",
+    "defuddle": "0.19.13",
     "fullcalendar": "6.1.20",
+    "linkedom": "0.18.15",
     "luxon": "3.7.2"
   },
   "devDependencies": {
