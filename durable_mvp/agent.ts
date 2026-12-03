@@ -124,11 +124,11 @@ export function createAgentExtension(
   });
   const webDeps: WebToolsDeps | undefined =
     options?.offline !== undefined || options?.webDeps
-      ? {...options?.webDeps, offline: options?.webDeps?.offline ?? options?.offline}
+      ? {...options?.webDeps, offline: Boolean(options?.offline || options?.webDeps?.offline)}
       : undefined;
   const egoDeps: EgoToolDeps | undefined =
     options?.offline !== undefined || options?.egoDeps
-      ? {...options?.egoDeps, offline: options?.egoDeps?.offline ?? options?.offline}
+      ? {...options?.egoDeps, offline: Boolean(options?.offline || options?.egoDeps?.offline)}
       : undefined;
 
   return defineExtension({

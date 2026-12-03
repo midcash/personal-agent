@@ -1,5 +1,6 @@
 import {spawn} from 'node:child_process';
 import {randomBytes} from 'node:crypto';
+import dns from 'node:dns';
 import {isIP} from 'node:net';
 import {Type} from '@earendil-works/pi-ai';
 import {defineTool} from '@earendil-works/pi-durable';
@@ -75,6 +76,16 @@ export interface EgoProcessResult {
 
 export type EgoProcessRunner = (request: EgoProcessRequest) => Promise<EgoProcessResult>;
 
+export interface EgoLookupAddress {
+  readonly address: string;
+  readonly family: number;
+}
+
+export type EgoLookupFn = (
+  hostname: string,
+  options: {all: true; verbatim: true},
+) => Promise<readonly EgoLookupAddress[]>;
+
 export interface EgoToolDeps {
   readonly executable?: string;
   readonly serverName?: string;
@@ -83,6 +94,7 @@ export interface EgoToolDeps {
   readonly defaultTimeoutMs?: number;
   readonly maxOutputChars?: number;
   readonly runner?: EgoProcessRunner;
+  readonly lookup?: EgoLookupFn;
 }
 
 export interface ValidatedEgoInput {
@@ -103,6 +115,7 @@ export interface ValidatedEgoInput {
   readonly amount?: number;
   readonly keep?: readonly string[];
   readonly snapshotAfter?: boolean;
+  readonly allowPrivateUrls: boolean;
   readonly offset: number;
   readonly maxChars: number;
   readonly timeoutMs: number;
@@ -301,6 +314,57 @@ export function validateEgoUrl(rawUrl: string, options?: {readonly allowPrivateU
   return parsed.toString();
 }
 
+const defaultEgoLookup: EgoLookupFn = async (hostname, options) => {
+  return await dns.promises.lookup(hostname, options);
+};
+
+export async function validateEgoUrlWithDns(
+  rawUrl: string,
+  options?: {
+    readonly allowPrivateUrls?: boolean;
+    readonly lookup?: EgoLookupFn;
+  },
+): Promise<string> {
+  const allowPrivateUrls = options?.allowPrivateUrls === true;
+  const normalizedUrl = validateEgoUrl(rawUrl, {allowPrivateUrls});
+  const parsed = new URL(normalizedUrl);
+  const bareHost = parsed.hostname.trim().toLowerCase().replace(/\.+$/, '');
+  const unbracketed = bareHost.startsWith('[') && bareHost.endsWith(']') ? bareHost.slice(1, -1) : bareHost;
+
+  // Literal IP addresses were already checked synchronously by validateEgoUrl.
+  if (isIP(unbracketed) !== 0) {
+    return normalizedUrl;
+  }
+
+  const lookup = options?.lookup ?? defaultEgoLookup;
+  let records: readonly EgoLookupAddress[];
+  try {
+    records = await lookup(unbracketed, {all: true, verbatim: true});
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(`DNS lookup failed for host "${parsed.hostname}": ${detail}`);
+  }
+  if (!Array.isArray(records) || records.length === 0) {
+    throw new Error(`DNS lookup returned no addresses for host "${parsed.hostname}"`);
+  }
+
+  for (const record of records) {
+    const rawAddr = typeof record?.address === 'string' ? record.address.trim().toLowerCase() : '';
+    const addr = rawAddr.startsWith('[') && rawAddr.endsWith(']') ? rawAddr.slice(1, -1) : rawAddr;
+    if (!addr || isIP(addr) === 0) {
+      throw new Error(`DNS lookup returned invalid IP address for host "${parsed.hostname}"`);
+    }
+    if (isCloudMetadataHost(addr)) {
+      throw new Error(`Blocked cloud metadata IP (${addr}) resolved for host "${parsed.hostname}"`);
+    }
+    if (!allowPrivateUrls && isBlockedIp(addr)) {
+      throw new Error(`Blocked private, loopback, or reserved IP (${addr}) resolved for host "${parsed.hostname}"`);
+    }
+  }
+
+  return normalizedUrl;
+}
+
 function assertPositiveInt(value: unknown, field: string, min = 1, max = Number.MAX_SAFE_INTEGER): number {
   if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max) {
     throw new Error(`${field} must be an integer between ${min} and ${max}`);
@@ -387,6 +451,7 @@ export function validateEgoInput(
   const spaceId = record.spaceId === undefined ? undefined : assertPositiveInt(record.spaceId, 'spaceId', 1);
   const page = record.page === undefined ? undefined : validatePageLabel(record.page);
   const snapshotAfter = record.snapshotAfter === undefined ? true : Boolean(record.snapshotAfter);
+  const allowPrivateUrls = options?.allowPrivateUrls === true;
 
   const requiresSpaceId = typedAction !== 'open' && typedAction !== 'tabs';
   if (requiresSpaceId && spaceId === undefined) {
@@ -396,10 +461,22 @@ export function validateEgoInput(
   switch (typedAction) {
     case 'open': {
       if (record.url === undefined) throw new Error('action "open" requires url');
-      const url = validateEgoUrl(record.url as string, {allowPrivateUrls: options?.allowPrivateUrls});
+      const url = validateEgoUrl(record.url as string, {allowPrivateUrls});
       const goal = record.goal === undefined ? undefined : validateCleanString(record.goal, 'goal', MAX_GOAL_LENGTH);
       const newTab = record.newTab === true;
-      return {action: 'open', spaceId, page, url, goal, newTab, snapshotAfter, offset, maxChars, timeoutMs};
+      return {
+        action: 'open',
+        spaceId,
+        page,
+        url,
+        goal,
+        newTab,
+        snapshotAfter,
+        allowPrivateUrls,
+        offset,
+        maxChars,
+        timeoutMs,
+      };
     }
     case 'snapshot': {
       const scope = (record.scope ?? 'viewport') as string;
@@ -415,16 +492,16 @@ export function validateEgoInput(
       } else if (record.root !== undefined) {
         throw new Error('root is only valid when scope is "subtree"');
       }
-      return {action: 'snapshot', spaceId, page, scope, root, offset, maxChars, timeoutMs};
+      return {action: 'snapshot', spaceId, page, scope, root, allowPrivateUrls, offset, maxChars, timeoutMs};
     }
     case 'read_text': {
       const selector = record.selector === undefined ? undefined : validateSelector(record.selector);
-      return {action: 'read_text', spaceId, page, selector, offset, maxChars, timeoutMs};
+      return {action: 'read_text', spaceId, page, selector, allowPrivateUrls, offset, maxChars, timeoutMs};
     }
     case 'click': {
       const selector = validateSelector(record.selector);
       const label = record.label === undefined ? undefined : validateCleanString(record.label, 'label', MAX_LABEL_LENGTH);
-      return {action: 'click', spaceId, page, selector, label, snapshotAfter, offset, maxChars, timeoutMs};
+      return {action: 'click', spaceId, page, selector, label, snapshotAfter, allowPrivateUrls, offset, maxChars, timeoutMs};
     }
     case 'fill': {
       const selector = validateSelector(record.selector);
@@ -434,14 +511,37 @@ export function validateEgoInput(
       }
       if (record.text.includes('\u0000')) throw new Error('text must not contain NUL characters');
       const submit = record.submit === true;
-      return {action: 'fill', spaceId, page, selector, text: record.text, submit, snapshotAfter, offset, maxChars, timeoutMs};
+      return {
+        action: 'fill',
+        spaceId,
+        page,
+        selector,
+        text: record.text,
+        submit,
+        snapshotAfter,
+        allowPrivateUrls,
+        offset,
+        maxChars,
+        timeoutMs,
+      };
     }
     case 'press': {
       if (typeof record.key !== 'string' || !KEY_RE.test(record.key)) {
         throw new Error('action "press" requires a valid key name such as "Enter", "Escape", or "ControlOrMeta+a"');
       }
       const selector = record.selector === undefined ? undefined : validateSelector(record.selector);
-      return {action: 'press', spaceId, page, selector, key: record.key, snapshotAfter, offset, maxChars, timeoutMs};
+      return {
+        action: 'press',
+        spaceId,
+        page,
+        selector,
+        key: record.key,
+        snapshotAfter,
+        allowPrivateUrls,
+        offset,
+        maxChars,
+        timeoutMs,
+      };
     }
     case 'scroll': {
       const direction = record.direction ?? 'down';
@@ -452,13 +552,24 @@ export function validateEgoInput(
         record.amount === undefined
           ? DEFAULT_SCROLL_AMOUNT
           : assertPositiveInt(record.amount, 'amount', MIN_SCROLL_AMOUNT, MAX_SCROLL_AMOUNT);
-      return {action: 'scroll', spaceId, page, direction, amount, snapshotAfter, offset, maxChars, timeoutMs};
+      return {
+        action: 'scroll',
+        spaceId,
+        page,
+        direction,
+        amount,
+        snapshotAfter,
+        allowPrivateUrls,
+        offset,
+        maxChars,
+        timeoutMs,
+      };
     }
     case 'tabs': {
-      return {action: 'tabs', spaceId, offset, maxChars, timeoutMs};
+      return {action: 'tabs', spaceId, allowPrivateUrls, offset, maxChars, timeoutMs};
     }
     case 'hand_off': {
-      return {action: 'hand_off', spaceId, offset, maxChars, timeoutMs};
+      return {action: 'hand_off', spaceId, allowPrivateUrls, offset, maxChars, timeoutMs};
     }
     case 'close': {
       let keep: string[] = [];
@@ -468,7 +579,7 @@ export function validateEgoInput(
         }
         keep = record.keep.map((item, idx) => validatePageLabel(item, `keep[${idx}]`));
       }
-      return {action: 'close', spaceId, keep, offset, maxChars, timeoutMs};
+      return {action: 'close', spaceId, keep, allowPrivateUrls, offset, maxChars, timeoutMs};
     }
   }
 }
@@ -488,9 +599,303 @@ export function buildEgoScript(input: ValidatedEgoInput, marker: string): string
   // All model-supplied inputs enter strictly as JSON data in INPUT; never interpolated as code.
   return `const INPUT = ${serializedInput};
 const MARKER = ${serializedMarker};
+const dnsPromises = await import('node:dns/promises');
+const {isIP: netIsIP} = await import('node:net');
 
 function emit(payload) {
   console.log(MARKER + JSON.stringify(payload));
+}
+
+function parseIpv4Octets(ip) {
+  const parts = ip.split('.');
+  if (parts.length !== 4) return null;
+  const nums = [];
+  for (const part of parts) {
+    if (!/^\\d{1,3}$/.test(part)) return null;
+    const n = Number(part);
+    if (!Number.isInteger(n) || n < 0 || n > 255) return null;
+    nums.push(n);
+  }
+  return nums;
+}
+
+function isBlockedIpv4Octets(a, b, c) {
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 198 && (b === 18 || b === 19)) return true;
+  if (a === 198 && b === 51 && c === 100) return true;
+  if (a === 203 && b === 0 && c === 113) return true;
+  if (a >= 224) return true;
+  return false;
+}
+
+function parseIpv6Groups(rawIp) {
+  let ip = String(rawIp ?? '').trim().toLowerCase();
+  if (ip.startsWith('[') && ip.endsWith(']')) ip = ip.slice(1, -1);
+  if (!ip || ip.includes('%')) return null;
+  const lastColon = ip.lastIndexOf(':');
+  if (lastColon !== -1 && ip.slice(lastColon + 1).includes('.')) {
+    const octets = parseIpv4Octets(ip.slice(lastColon + 1));
+    if (!octets) return null;
+    const hi = ((octets[0] << 8) | octets[1]).toString(16);
+    const lo = ((octets[2] << 8) | octets[3]).toString(16);
+    ip = ip.slice(0, lastColon) + ':' + hi + ':' + lo;
+  }
+  const halves = ip.split('::');
+  if (halves.length > 2) return null;
+  const parseHalf = (seg) => {
+    if (!seg) return [];
+    const out = [];
+    for (const part of seg.split(':')) {
+      if (!/^[0-9a-f]{1,4}$/.test(part)) return null;
+      out.push(Number.parseInt(part, 16));
+    }
+    return out;
+  };
+  const left = parseHalf(halves[0]);
+  if (!left) return null;
+  if (halves.length === 1) return left.length === 8 ? left : null;
+  const right = parseHalf(halves[1]);
+  if (!right) return null;
+  const missing = 8 - (left.length + right.length);
+  if (missing < 1) return null;
+  return [...left, ...new Array(missing).fill(0), ...right];
+}
+
+function isCloudMetadataWords(hi, lo) {
+  return (hi === 0xa9fe && lo === 0xa9fe) || (hi === 0x6464 && lo === 0x64c8);
+}
+
+function isCloudMetadataHost(bare) {
+  if (
+    bare === '169.254.169.254' ||
+    bare === '100.100.100.200' ||
+    bare === 'metadata.google.internal' ||
+    bare === 'metadata.goog'
+  ) {
+    return true;
+  }
+  const g = parseIpv6Groups(bare);
+  if (!g) return false;
+  if (g[0] === 0xfd00 && g[1] === 0x0ec2 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0 && g[6] === 0 && g[7] === 0x0254) {
+    return true;
+  }
+  if (
+    (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && (g[5] === 0 || g[5] === 0xffff)) ||
+    (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0xffff && g[5] === 0) ||
+    (g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0)
+  ) {
+    return isCloudMetadataWords(g[6], g[7]);
+  }
+  if (g[0] === 0x2002) return isCloudMetadataWords(g[1], g[2]);
+  if (g[0] === 0x2001 && g[1] === 0) return isCloudMetadataWords(~g[6] & 0xffff, ~g[7] & 0xffff);
+  return false;
+}
+
+function isBlockedIpInBrowser(rawIp) {
+  let ip = String(rawIp ?? '').trim().toLowerCase();
+  if (ip.startsWith('[') && ip.endsWith(']')) ip = ip.slice(1, -1);
+  if (!ip || ip.includes('%')) return true;
+  const v4 = parseIpv4Octets(ip);
+  if (v4) return isBlockedIpv4Octets(v4[0], v4[1], v4[2]);
+  const g = parseIpv6Groups(ip);
+  if (!g) return true;
+  const emb = (hi, lo) => isBlockedIpv4Octets((hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff);
+  if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) return true;
+  if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0xffff) return emb(g[6], g[7]);
+  if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0xffff && g[5] === 0) return emb(g[6], g[7]);
+  if (g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) return emb(g[6], g[7]);
+  if (g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0x0001) return true;
+  if (g[0] === 0x2002) return emb(g[1], g[2]);
+  if (g[0] === 0x2001 && g[1] === 0) return emb(~g[6] & 0xffff, ~g[7] & 0xffff);
+  if ((g[0] & 0xfe00) === 0xfc00) return true;
+  if ((g[0] & 0xffc0) === 0xfe80) return true;
+  if ((g[0] & 0xffc0) === 0xfec0) return true;
+  if ((g[0] & 0xff00) === 0xff00) return true;
+  if (g[0] === 0x2001 && g[1] === 0x0db8) return true;
+  return false;
+}
+
+async function assertAllowedBrowserUrl(rawUrl, allowPrivateUrls) {
+  let parsed;
+  try {
+    parsed = new URL(String(rawUrl ?? ''));
+  } catch {
+    throw new Error('Blocked invalid browser URL: ' + String(rawUrl ?? ''));
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('Blocked disallowed browser URL protocol: ' + parsed.protocol);
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('Blocked browser URL with embedded credentials');
+  }
+  const normalized = parsed.hostname.trim().toLowerCase().replace(/\\.+$/, '');
+  const bare = normalized.startsWith('[') && normalized.endsWith(']') ? normalized.slice(1, -1) : normalized;
+  if (!bare) throw new Error('Blocked browser URL with empty hostname');
+  if (isCloudMetadataHost(bare)) {
+    throw new Error('Blocked cloud metadata host in browser: ' + parsed.hostname);
+  }
+  if (!allowPrivateUrls) {
+    if (bare === 'localhost' || bare.endsWith('.localhost') || bare.endsWith('.local') || bare.endsWith('.internal')) {
+      throw new Error('Blocked local/internal host in browser: ' + parsed.hostname);
+    }
+    if (netIsIP(bare) !== 0 && isBlockedIpInBrowser(bare)) {
+      throw new Error('Blocked private, loopback, or reserved IP in browser: ' + parsed.hostname);
+    }
+  }
+  if (netIsIP(bare) === 0) {
+    let records;
+    try {
+      records = await dnsPromises.lookup(bare, {all: true, verbatim: true});
+    } catch (err) {
+      throw new Error('Browser DNS validation failed for "' + parsed.hostname + '": ' + (err instanceof Error ? err.message : String(err)));
+    }
+    if (!Array.isArray(records) || records.length === 0) {
+      throw new Error('Browser DNS validation returned no addresses for "' + parsed.hostname + '"');
+    }
+    for (const rec of records) {
+      const addr = String(rec?.address ?? '').trim().toLowerCase().replace(/^\\[|\\]$/g, '');
+      if (!addr || netIsIP(addr) === 0) {
+        throw new Error('Browser DNS validation returned invalid IP for "' + parsed.hostname + '"');
+      }
+      if (isCloudMetadataHost(addr)) {
+        throw new Error('Blocked cloud metadata IP (' + addr + ') resolved in browser for "' + parsed.hostname + '"');
+      }
+      if (!allowPrivateUrls && isBlockedIpInBrowser(addr)) {
+        throw new Error('Blocked private, loopback, or reserved IP (' + addr + ') resolved in browser for "' + parsed.hostname + '"');
+      }
+    }
+  }
+}
+
+async function assertAllowedBrowserUrlOrEvacuate(page, rawUrl, allowPrivateUrls) {
+  try {
+    await assertAllowedBrowserUrl(rawUrl, allowPrivateUrls);
+  } catch (err) {
+    await page.goto('about:blank', {timeout: 5000}).catch(() => {});
+    throw new Error(
+      'Blocked browser navigation/redirect to disallowed target (' +
+        String(rawUrl ?? '') +
+        '): ' +
+        (err instanceof Error ? err.message : String(err)),
+    );
+  }
+}
+
+async function assertPopupsAllowed(task, receipt, allowPrivateUrls) {
+  const popups = Array.isArray(receipt?.popups) ? receipt.popups : [];
+  for (const item of popups) {
+    if (!item?.label) continue;
+    const popupPage = task.page(item.label);
+    const popupUrl = await popupPage.url().catch(() => '');
+    if (!popupUrl || popupUrl === 'about:blank') continue;
+    try {
+      await assertAllowedBrowserUrl(popupUrl, allowPrivateUrls);
+    } catch (err) {
+      await popupPage.close().catch(() => {});
+      throw new Error(
+        'Blocked popup navigation to disallowed target (' +
+          popupUrl +
+          '): ' +
+          (err instanceof Error ? err.message : String(err)),
+      );
+    }
+  }
+}
+
+function buildBlockedUrlPatterns(allowPrivateUrls) {
+  const patterns = [
+    'http://169.254.169.254/*',
+    'https://169.254.169.254/*',
+    'http://169.254.169.254:*/*',
+    'https://169.254.169.254:*/*',
+    'http://100.100.100.200/*',
+    'https://100.100.100.200/*',
+    'http://100.100.100.200:*/*',
+    'https://100.100.100.200:*/*',
+    'http://metadata.google.internal/*',
+    'https://metadata.google.internal/*',
+    'http://metadata.goog/*',
+    'https://metadata.goog/*',
+    'http://[fd00:ec2::254]/*',
+    'https://[fd00:ec2::254]/*',
+    'file://*',
+  ];
+  if (!allowPrivateUrls) {
+    patterns.push(
+      'http://localhost/*',
+      'https://localhost/*',
+      'http://localhost:*/*',
+      'https://localhost:*/*',
+      'http://*.localhost/*',
+      'https://*.localhost/*',
+      'http://*.localhost:*/*',
+      'https://*.localhost:*/*',
+      'http://*.local/*',
+      'https://*.local/*',
+      'http://*.internal/*',
+      'https://*.internal/*',
+      'http://127.*',
+      'https://127.*',
+      'http://10.*',
+      'https://10.*',
+      'http://192.168.*',
+      'https://192.168.*',
+      'http://169.254.*',
+      'https://169.254.*',
+      'http://0.*',
+      'https://0.*',
+      'http://[::1]*',
+      'https://[::1]*',
+      'http://[::]*',
+      'https://[::]*',
+      'http://[fe8*',
+      'https://[fe8*',
+      'http://[fe9*',
+      'https://[fe9*',
+      'http://[fea*',
+      'https://[fea*',
+      'http://[feb*',
+      'https://[feb*',
+      'http://[fc*',
+      'https://[fc*',
+      'http://[fd*',
+      'https://[fd*',
+      'http://[::ffff:*',
+      'https://[::ffff:*',
+      'http://[64:ff9b:*',
+      'https://[64:ff9b:*',
+      'http://[2002:*',
+      'https://[2002:*',
+    );
+    for (let second = 16; second <= 31; second++) {
+      patterns.push('http://172.' + second + '.*', 'https://172.' + second + '.*');
+    }
+    for (let second = 64; second <= 127; second++) {
+      patterns.push('http://100.' + second + '.*', 'https://100.' + second + '.*');
+    }
+  }
+  return patterns;
+}
+
+async function installNetworkGuard(page, allowPrivateUrls) {
+  const patterns = buildBlockedUrlPatterns(allowPrivateUrls);
+  try {
+    await page.cdp('Network.enable');
+    await page.cdp('Network.setBlockedURLs', {
+      urlPatterns: patterns.map((urlPattern) => ({urlPattern, block: true})),
+    });
+  } catch {
+    try {
+      await page.cdp('Network.setBlockedURLs', {urls: patterns});
+    } catch {
+      // Best-effort subresource block; navigation/redirect boundary guard below still enforces URL+DNS checks.
+    }
+  }
 }
 
 function sliceText(text, offset, maxChars) {
@@ -534,8 +939,9 @@ async function resolvePage(task, pageLabel, createNew) {
   return await task.newPage();
 }
 
-async function capturePage(page, scope, root) {
+async function capturePage(page, scope, root, allowPrivateUrls) {
   const url = await page.url();
+  await assertAllowedBrowserUrlOrEvacuate(page, url, allowPrivateUrls);
   const title = await page.title();
   let snap;
   if (scope === 'full_page') {
@@ -577,10 +983,13 @@ try {
       break;
     }
     case 'open': {
+      await assertAllowedBrowserUrl(INPUT.url, INPUT.allowPrivateUrls);
       const task = await resolveSpace(INPUT.spaceId, INPUT.goal);
       const page = await resolvePage(task, INPUT.page, Boolean(INPUT.newTab));
+      await installNetworkGuard(page, INPUT.allowPrivateUrls);
       await page.goto(INPUT.url, {timeout: INPUT.timeoutMs});
       const url = await page.url();
+      await assertAllowedBrowserUrlOrEvacuate(page, url, INPUT.allowPrivateUrls);
       const title = await page.title();
       let sliced = {content: '', totalChars: 0, offset: 0};
       if (INPUT.snapshotAfter !== false) {
@@ -593,7 +1002,7 @@ try {
     case 'snapshot': {
       const task = await resolveSpace(INPUT.spaceId);
       const page = await resolvePage(task, INPUT.page, false);
-      const captured = await capturePage(page, INPUT.scope, INPUT.root);
+      const captured = await capturePage(page, INPUT.scope, INPUT.root, INPUT.allowPrivateUrls);
       const sliced = sliceText(captured.snapshot, INPUT.offset, INPUT.maxChars);
       emit({ok: true, spaceId: task.spaceId, page: page.label, url: captured.url, title: captured.title, ...sliced});
       break;
@@ -602,6 +1011,7 @@ try {
       const task = await resolveSpace(INPUT.spaceId);
       const page = await resolvePage(task, INPUT.page, false);
       const url = await page.url();
+      await assertAllowedBrowserUrlOrEvacuate(page, url, INPUT.allowPrivateUrls);
       const title = await page.title();
       const extracted = await page.evaluate((sel) => {
         const target = sel ? document.querySelector(sel) : document.body;
@@ -619,9 +1029,15 @@ try {
     case 'click': {
       const task = await resolveSpace(INPUT.spaceId);
       const page = await resolvePage(task, INPUT.page, false);
+      const preUrl = await page.url();
+      if (preUrl && preUrl !== 'about:blank') {
+        await assertAllowedBrowserUrlOrEvacuate(page, preUrl, INPUT.allowPrivateUrls);
+      }
       const opts = INPUT.label ? {timeout: INPUT.timeoutMs, label: INPUT.label} : {timeout: INPUT.timeoutMs};
       const receipt = await page.click(INPUT.selector, opts);
+      await assertPopupsAllowed(task, receipt, INPUT.allowPrivateUrls);
       const url = await page.url();
+      await assertAllowedBrowserUrlOrEvacuate(page, url, INPUT.allowPrivateUrls);
       const title = await page.title();
       let sliced = {content: '', totalChars: 0, offset: 0};
       if (INPUT.snapshotAfter !== false) {
@@ -645,11 +1061,16 @@ try {
     case 'fill': {
       const task = await resolveSpace(INPUT.spaceId);
       const page = await resolvePage(task, INPUT.page, false);
+      const preUrl = await page.url();
+      if (preUrl && preUrl !== 'about:blank') {
+        await assertAllowedBrowserUrlOrEvacuate(page, preUrl, INPUT.allowPrivateUrls);
+      }
       await page.fill(INPUT.selector, INPUT.text, {timeout: INPUT.timeoutMs});
       if (INPUT.submit) {
         await page.press(INPUT.selector, 'Enter', {timeout: INPUT.timeoutMs});
       }
       const url = await page.url();
+      await assertAllowedBrowserUrlOrEvacuate(page, url, INPUT.allowPrivateUrls);
       const title = await page.title();
       let sliced = {content: '', totalChars: 0, offset: 0};
       if (INPUT.snapshotAfter !== false) {
@@ -662,12 +1083,17 @@ try {
     case 'press': {
       const task = await resolveSpace(INPUT.spaceId);
       const page = await resolvePage(task, INPUT.page, false);
+      const preUrl = await page.url();
+      if (preUrl && preUrl !== 'about:blank') {
+        await assertAllowedBrowserUrlOrEvacuate(page, preUrl, INPUT.allowPrivateUrls);
+      }
       if (INPUT.selector) {
         await page.press(INPUT.selector, INPUT.key, {timeout: INPUT.timeoutMs});
       } else {
         await page.keyboard.press(INPUT.key);
       }
       const url = await page.url();
+      await assertAllowedBrowserUrlOrEvacuate(page, url, INPUT.allowPrivateUrls);
       const title = await page.title();
       let sliced = {content: '', totalChars: 0, offset: 0};
       if (INPUT.snapshotAfter !== false) {
@@ -680,6 +1106,10 @@ try {
     case 'scroll': {
       const task = await resolveSpace(INPUT.spaceId);
       const page = await resolvePage(task, INPUT.page, false);
+      const preUrl = await page.url();
+      if (preUrl && preUrl !== 'about:blank') {
+        await assertAllowedBrowserUrlOrEvacuate(page, preUrl, INPUT.allowPrivateUrls);
+      }
       const delta = INPUT.direction === 'up' ? -INPUT.amount : INPUT.amount;
       const scroll = await page.evaluate((dy) => {
         window.scrollBy(0, dy);
@@ -690,6 +1120,7 @@ try {
         };
       }, delta);
       const url = await page.url();
+      await assertAllowedBrowserUrlOrEvacuate(page, url, INPUT.allowPrivateUrls);
       const title = await page.title();
       let sliced = {content: '', totalChars: 0, offset: 0};
       if (INPUT.snapshotAfter !== false) {
@@ -962,6 +1393,19 @@ export function egoTools(
         defaultTimeoutMs: deps.defaultTimeoutMs,
         maxOutputChars: deps.maxOutputChars,
       });
+
+      if (input.action === 'open' && input.url !== undefined) {
+        if (context.abortSignal?.aborted) {
+          throw new Error('ego_browser execution was aborted.');
+        }
+        await validateEgoUrlWithDns(input.url, {
+          allowPrivateUrls: input.allowPrivateUrls,
+          lookup: deps.lookup,
+        });
+        if (context.abortSignal?.aborted) {
+          throw new Error('ego_browser execution was aborted.');
+        }
+      }
 
       const marker = `__EGO_TOOL_RESULT_${randomBytes(8).toString('hex')}__:`;
       const script = buildEgoScript(input, marker);

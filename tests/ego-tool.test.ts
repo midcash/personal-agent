@@ -10,11 +10,15 @@ import {
   runEgoProcess,
   validateEgoInput,
   validateEgoUrl,
+  validateEgoUrlWithDns,
   WEB_AND_EGO_PROMPT_GUIDANCE,
+  type EgoLookupFn,
   type EgoProcessRequest,
   type EgoProcessResult,
   type EgoProcessRunner,
 } from '../durable_mvp/ego-tool.ts';
+
+const PUBLIC_LOOKUP: EgoLookupFn = async () => [{address: '93.184.216.34', family: 4}];
 
 const DUMMY_API = {
   conversationId: 'conv-test',
@@ -65,11 +69,17 @@ describe('egoTools metadata and composition', () => {
     });
     assert.equal(ext.tools?.length, 6);
 
+    // Escalation order & safety rules in prompt guidance
     assert.ok(WEB_AND_EGO_PROMPT_GUIDANCE.includes('web_search'));
     assert.ok(WEB_AND_EGO_PROMPT_GUIDANCE.includes('web_fetch'));
     assert.ok(WEB_AND_EGO_PROMPT_GUIDANCE.includes('ego_browser'));
     assert.ok(WEB_AND_EGO_PROMPT_GUIDANCE.includes('hand_off'));
     assert.ok(WEB_AND_EGO_PROMPT_GUIDANCE.includes('close'));
+    assert.match(WEB_AND_EGO_PROMPT_GUIDANCE, /登录.*验证码.*人机验证.*二次验证/);
+    assert.match(WEB_AND_EGO_PROMPT_GUIDANCE, /禁止尝试绕过/);
+    assert.match(WEB_AND_EGO_PROMPT_GUIDANCE, /清理任务空间/);
+    assert.match(WEB_AND_EGO_PROMPT_GUIDANCE, /严禁编造/);
+    assert.match(WEB_AND_EGO_PROMPT_GUIDANCE, /只陈述工具实际返回的内容/);
   });
 
   test('rejects invalid serverName or executable configuration at creation time', () => {
@@ -225,6 +235,7 @@ describe('ego_browser execution via injected CLI runner boundary', () => {
 
     const [tool] = egoTools(kind => events.push(kind), {
       runner,
+      lookup: PUBLIC_LOOKUP,
       serverName: 'work-profile.1',
     });
 
@@ -387,7 +398,7 @@ describe('ego_browser execution via injected CLI runner boundary', () => {
     assert.equal(called, false);
   });
 
-  test('buildEgoScript generates valid JavaScript syntax for every allowlisted action', () => {
+  test('buildEgoScript generates valid JavaScript syntax and installs browser-side network/navigation guards', () => {
     const samples = [
       validateEgoInput({action: 'open', url: 'https://example.com'}),
       validateEgoInput({action: 'snapshot', spaceId: 1}),
@@ -405,7 +416,111 @@ describe('ego_browser execution via injected CLI runner boundary', () => {
       // Verify syntactically valid async module body by compiling with AsyncFunction (never executed).
       const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as new (body: string) => unknown;
       assert.doesNotThrow(() => new AsyncFunction(script), `syntax error for action ${sample.action}`);
+      assert.ok(script.includes("import('node:dns/promises')"));
+      assert.ok(script.includes('Network.setBlockedURLs'));
+      assert.ok(script.includes('assertAllowedBrowserUrlOrEvacuate'));
+      assert.ok(script.includes('assertPopupsAllowed'));
+      assert.ok(script.includes("page.goto('about:blank'"));
     }
+  });
+
+  test('DNS pre-flight rejects private, loopback, metadata, empty, and failing DNS resolutions before spawning', async () => {
+    // Public A + AAAA allowed
+    assert.equal(
+      await validateEgoUrlWithDns('https://example.com/page', {
+        lookup: async () => [
+          {address: '93.184.216.34', family: 4},
+          {address: '2606:2800:220:1:248:1893:25c8:1946', family: 6},
+        ],
+      }),
+      'https://example.com/page',
+    );
+
+    // Private / loopback / link-local / NAT64 / 6to4 / mixed records blocked by default
+    const blockedDnsCases: readonly (readonly {address: string; family: number}[])[] = [
+      [{address: '127.0.0.1', family: 4}],
+      [{address: '::1', family: 6}],
+      [{address: '10.0.0.8', family: 4}],
+      [{address: '192.168.1.5', family: 4}],
+      [{address: 'fe81::1', family: 6}],
+      [{address: '64:ff9b::127.0.0.1', family: 6}],
+      [{address: '2002:7f00:1::1', family: 6}],
+      [
+        {address: '93.184.216.34', family: 4},
+        {address: '127.0.0.1', family: 4},
+      ],
+    ];
+    for (const records of blockedDnsCases) {
+      let runnerCalled = false;
+      const [tool] = egoTools(() => {}, {
+        lookup: async () => records,
+        runner: async () => {
+          runnerCalled = true;
+          return {exitCode: 0, stdout: '', stderr: ''};
+        },
+      });
+      await assert.rejects(
+        () => tool.execute({action: 'open', url: 'https://rebind.example.test/'}, DUMMY_API, BACKGROUND_CONTEXT),
+        /Blocked private, loopback, or reserved IP/,
+      );
+      assert.equal(runnerCalled, false);
+    }
+
+    // Cloud metadata IPs resolved via DNS are ALWAYS blocked, even with allowPrivateUrls: true
+    const metadataDnsCases = [
+      '169.254.169.254',
+      '100.100.100.200',
+      'fd00:ec2::254',
+      '::ffff:169.254.169.254',
+      '64:ff9b::169.254.169.254',
+      '2002:a9fe:a9fe::1',
+    ];
+    for (const addr of metadataDnsCases) {
+      let runnerCalled = false;
+      const [tool] = egoTools(() => {}, {
+        allowPrivateUrls: true,
+        lookup: async () => [{address: addr, family: addr.includes(':') ? 6 : 4}],
+        runner: async () => {
+          runnerCalled = true;
+          return {exitCode: 0, stdout: '', stderr: ''};
+        },
+      });
+      await assert.rejects(
+        () => tool.execute({action: 'open', url: 'https://imds.example.test/'}, DUMMY_API, BACKGROUND_CONTEXT),
+        /Blocked cloud metadata IP/,
+      );
+      assert.equal(runnerCalled, false);
+    }
+
+    // allowPrivateUrls: true allows loopback DNS resolution while host-only flag cannot be forged by model args
+    assert.equal(
+      await validateEgoUrlWithDns('https://dev.example.test/', {
+        allowPrivateUrls: true,
+        lookup: async () => [{address: '127.0.0.1', family: 4}],
+      }),
+      'https://dev.example.test/',
+    );
+    const validatedForged = validateEgoInput({
+      action: 'open',
+      url: 'https://example.com',
+      allowPrivateUrls: true,
+    });
+    assert.equal(validatedForged.allowPrivateUrls, false);
+
+    // DNS failure and empty results fail closed without spawning
+    await assert.rejects(
+      () => validateEgoUrlWithDns('https://missing.example.test/', {lookup: async () => []}),
+      /DNS lookup returned no addresses/,
+    );
+    await assert.rejects(
+      () =>
+        validateEgoUrlWithDns('https://error.example.test/', {
+          lookup: async () => {
+            throw new Error('ENOTFOUND');
+          },
+        }),
+      /DNS lookup failed.*ENOTFOUND/,
+    );
   });
 });
 

@@ -1,5 +1,9 @@
 import dns from 'node:dns';
+import http from 'node:http';
+import https from 'node:https';
 import net from 'node:net';
+import {Readable} from 'node:stream';
+import zlib from 'node:zlib';
 import {Type} from '@earendil-works/pi-ai';
 import {defineTool} from '@earendil-works/pi-durable';
 import {Defuddle} from 'defuddle/node';
@@ -367,15 +371,24 @@ export function validateFetchUrlSyntax(rawUrl: string): {url: URL; normalizedHos
   return {url: parsed, normalizedHost};
 }
 
+export interface ResolvedFetchTarget {
+  url: URL;
+  pinnedAddress: LookupAddress;
+}
+
 export async function validateAndResolveFetchUrl(
   rawUrl: string,
   lookup: LookupFn,
   signal: AbortSignal,
-): Promise<URL> {
+): Promise<ResolvedFetchTarget> {
   const {url, normalizedHost} = validateFetchUrlSyntax(rawUrl);
 
-  if (net.isIP(normalizedHost) !== 0) {
-    return url;
+  const literalFamily = net.isIP(normalizedHost);
+  if (literalFamily !== 0) {
+    return {
+      url,
+      pinnedAddress: {address: normalizedHost, family: literalFamily},
+    };
   }
 
   let addresses: readonly LookupAddress[];
@@ -402,7 +415,172 @@ export async function validateAndResolveFetchUrl(
     }
   }
 
-  return url;
+  const chosen = addresses[0];
+  const family = chosen.family === 6 || net.isIP(chosen.address) === 6 ? 6 : 4;
+  return {
+    url,
+    pinnedAddress: {address: chosen.address, family},
+  };
+}
+
+function toWebHeaders(rawHeaders: http.IncomingHttpHeaders): Headers {
+  const headers = new Headers();
+  for (const [key, value] of Object.entries(rawHeaders)) {
+    if (value === undefined) continue;
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        headers.append(key, item);
+      }
+    } else {
+      headers.set(key, value);
+    }
+  }
+  return headers;
+}
+
+export async function fetchPinnedHttpResponse(
+  url: URL,
+  pinnedAddress: LookupAddress,
+  headers: Record<string, string>,
+  signal: AbortSignal,
+): Promise<Response> {
+  if (signal.aborted) {
+    throw signal.reason instanceof Error ? signal.reason : new Error('请求已中止');
+  }
+
+  const isHttps = url.protocol === 'https:';
+  const cleanHost =
+    url.hostname.startsWith('[') && url.hostname.endsWith(']')
+      ? url.hostname.slice(1, -1)
+      : url.hostname;
+  const port = url.port ? Number(url.port) : isHttps ? 443 : 80;
+  const family = pinnedAddress.family === 6 || net.isIP(pinnedAddress.address) === 6 ? 6 : 4;
+
+  const pinnedLookup: http.RequestOptions['lookup'] = (_hostname, options, callback) => {
+    if (options && typeof options === 'object' && options.all) {
+      callback(null, [{address: pinnedAddress.address, family}]);
+      return;
+    }
+    callback(null, pinnedAddress.address, family);
+  };
+
+  const requestHeaders: http.OutgoingHttpHeaders = {
+    ...headers,
+    host: url.host,
+    'accept-encoding': 'gzip, deflate, br',
+  };
+
+  const baseOptions: http.RequestOptions = {
+    hostname: cleanHost,
+    port,
+    path: `${url.pathname}${url.search}`,
+    method: 'GET',
+    headers: requestHeaders,
+    lookup: pinnedLookup,
+    agent: false,
+    signal,
+  };
+
+  const requestOptions: https.RequestOptions = isHttps
+    ? {
+        ...baseOptions,
+        servername: net.isIP(cleanHost) === 0 ? cleanHost : undefined,
+      }
+    : baseOptions;
+
+  return await new Promise<Response>((resolve, reject) => {
+    let settled = false;
+    const fail = (error: unknown) => {
+      if (settled) return;
+      settled = true;
+      reject(error instanceof Error ? error : new Error(String(error)));
+    };
+
+    let req: http.ClientRequest;
+    try {
+      req = isHttps ? https.request(requestOptions) : http.request(baseOptions);
+    } catch (error) {
+      fail(error);
+      return;
+    }
+
+    req.once('error', fail);
+    req.once('response', res => {
+      if (settled) {
+        res.destroy();
+        return;
+      }
+      settled = true;
+
+      const status = res.statusCode ?? 500;
+      const responseHeaders = toWebHeaders(res.headers);
+      const isNullBodyStatus =
+        status === 204 ||
+        status === 205 ||
+        status === 304 ||
+        status === 301 ||
+        status === 302 ||
+        status === 303 ||
+        status === 307 ||
+        status === 308;
+
+      if (isNullBodyStatus) {
+        res.resume();
+        res.destroy();
+        resolve(new Response(null, {status, headers: responseHeaders}));
+        return;
+      }
+
+      const rawEncoding = res.headers['content-encoding'];
+      const encodings = (Array.isArray(rawEncoding) ? rawEncoding.join(',') : (rawEncoding ?? ''))
+        .split(',')
+        .map(part => part.trim().toLowerCase())
+        .filter(part => part && part !== 'identity');
+
+      let bodyStream: Readable = res;
+      const cleanupStreams: Readable[] = [res];
+
+      for (let i = encodings.length - 1; i >= 0; i--) {
+        const encoding = encodings[i];
+        let decoder: zlib.Gunzip | zlib.Inflate | zlib.BrotliDecompress | null = null;
+        if (encoding === 'gzip' || encoding === 'x-gzip') {
+          decoder = zlib.createGunzip();
+        } else if (encoding === 'deflate') {
+          decoder = zlib.createInflate();
+        } else if (encoding === 'br') {
+          decoder = zlib.createBrotliDecompress();
+        }
+        if (decoder) {
+          const prev = bodyStream;
+          const next = decoder;
+          prev.on('error', err => next.destroy(err));
+          next.on('close', () => {
+            if (!prev.destroyed) prev.destroy();
+          });
+          bodyStream = prev.pipe(next);
+          cleanupStreams.push(next);
+        }
+      }
+
+      const onAbort = () => {
+        const err = signal.reason instanceof Error ? signal.reason : new Error('请求已中止');
+        for (const stream of cleanupStreams) {
+          if (!stream.destroyed) stream.destroy(err);
+        }
+      };
+      if (signal.aborted) {
+        onAbort();
+      } else {
+        signal.addEventListener('abort', onAbort, {once: true});
+        bodyStream.once('close', () => signal.removeEventListener('abort', onAbort));
+      }
+
+      const webStream = Readable.toWeb(bodyStream) as ReadableStream<Uint8Array>;
+      resolve(new Response(webStream, {status, headers: responseHeaders}));
+    });
+
+    req.end();
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -827,8 +1005,9 @@ export function detectHtmlFallback(
 
   if (
     cfMitigated.includes('challenge') ||
-    STRONG_BOT_CHALLENGE_PATTERNS.some(re => re.test(rawHtml)) ||
-    (nonWsLength < 400 && WEAK_BOT_CHALLENGE_PATTERNS.some(re => re.test(rawHtml)))
+    (nonWsLength < 400 &&
+      (STRONG_BOT_CHALLENGE_PATTERNS.some(re => re.test(rawHtml)) ||
+        WEAK_BOT_CHALLENGE_PATTERNS.some(re => re.test(rawHtml))))
   ) {
     return {
       status: 'fallback_suggested',
@@ -1045,7 +1224,7 @@ export function webTools(event: (kind: 'tool') => void, deps?: WebToolsDeps) {
         }
       }
 
-      if (succeededEmpty) {
+      if (errors.length === 0 && succeededEmpty) {
         return {
           output: [
             {
@@ -1100,8 +1279,13 @@ export function webTools(event: (kind: 'tool') => void, deps?: WebToolsDeps) {
         throw new Error('Offline mode blocks outbound network');
       }
 
-      const fetchFn = getFetch(deps);
+      const injectedFetch = deps?.fetch;
       const lookupFn = getLookup(deps);
+      const fetchHeaders: Record<string, string> = {
+        'user-agent': BROWSER_USER_AGENT,
+        accept: 'text/html,application/xhtml+xml,text/plain,text/markdown,application/json;q=0.9,*/*;q=0.5',
+        'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8',
+      };
 
       const fetchOutcome = await withTimeoutSignal(
         fetchTimeoutMs,
@@ -1113,17 +1297,15 @@ export function webTools(event: (kind: 'tool') => void, deps?: WebToolsDeps) {
           let finalUrl = url;
 
           for (let redirectCount = 0; ; redirectCount++) {
-            const validatedUrl = await validateAndResolveFetchUrl(currentUrl, lookupFn, signal);
-            const res = await fetchFn(validatedUrl.toString(), {
-              method: 'GET',
-              redirect: 'manual',
-              signal,
-              headers: {
-                'user-agent': BROWSER_USER_AGENT,
-                accept: 'text/html,application/xhtml+xml,text/plain,text/markdown,application/json;q=0.9,*/*;q=0.5',
-                'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8',
-              },
-            });
+            const {url: validatedUrl, pinnedAddress} = await validateAndResolveFetchUrl(currentUrl, lookupFn, signal);
+            const res = injectedFetch
+              ? await injectedFetch(validatedUrl.toString(), {
+                  method: 'GET',
+                  redirect: 'manual',
+                  signal,
+                  headers: fetchHeaders,
+                })
+              : await fetchPinnedHttpResponse(validatedUrl, pinnedAddress, fetchHeaders, signal);
 
             if (res.status === 301 || res.status === 302 || res.status === 303 || res.status === 307 || res.status === 308) {
               const location = res.headers.get('location');

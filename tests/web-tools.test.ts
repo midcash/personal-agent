@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import {describe, test} from 'node:test';
+import zlib from 'node:zlib';
 import type {ToolExecutionApi} from '@earendil-works/pi-durable';
+import {createAgentExtension} from '../durable_mvp/agent.ts';
 import {
   decodeBingUrl,
   decodeDuckDuckGoUrl,
+  fetchPinnedHttpResponse,
   isBlockedIp,
   parseBaiduResults,
   parseBingResults,
@@ -199,6 +203,33 @@ describe('web_search tool execution and bounds', () => {
     assert.equal(calls, 1);
   });
 
+  test('surfaces engine errors instead of reporting empty when some engines errored and others returned empty', async () => {
+    const mockFetch: typeof globalThis.fetch = async input => {
+      const url = String(input);
+      if (url.includes('bing.com')) {
+        return new Response('service unavailable', {status: 503});
+      }
+      return new Response('<html><body></body></html>', {
+        status: 200,
+        headers: {'content-type': 'text/html; charset=utf-8'},
+      });
+    };
+    const {webSearch} = getTools({fetch: mockFetch});
+    await assert.rejects(
+      () => webSearch.execute({query: 'rare query', engine: 'auto'}, DUMMY_API, makeContext()),
+      /网页搜索失败.*bing: HTTP 503/,
+    );
+
+    const allEmptyFetch: typeof globalThis.fetch = async () =>
+      new Response('<html><body></body></html>', {
+        status: 200,
+        headers: {'content-type': 'text/html; charset=utf-8'},
+      });
+    const {webSearch: emptySearch} = getTools({fetch: allEmptyFetch});
+    const res = await emptySearch.execute({query: 'rare query', engine: 'auto'}, DUMMY_API, makeContext());
+    assert.match(textFromResult(res), /未找到与 "rare query" 相关的搜索结果/);
+  });
+
   test('enforces query length, limit range, engine allowlist, and timeout', async () => {
     const hangingFetch: typeof globalThis.fetch = async (_input, init) => {
       return await new Promise<Response>((_resolve, reject) => {
@@ -281,25 +312,25 @@ describe('SSRF protection and URL validation', () => {
   });
 
   test('rejects non-http(s) protocols, credentials, localhost, internal suffixes, and numeric loopback literals', () => {
-    const badUrls = [
-      'file:///etc/passwd',
-      'javascript:alert(1)',
-      'data:text/html,<h1>hi</h1>',
-      'ftp://example.com/file.txt',
-      'https://user:pass@example.com/secret',
-      'http://localhost:8765/',
-      'http://sub.localhost/',
-      'http://localhost./',
-      'http://metadata.google.internal/computeMetadata/v1/',
-      'http://myhost.local/',
-      'http://127.0.0.1:8765/',
-      'http://[::1]:8765/',
-      'http://2130706433/',
-      'http://0x7f000001/',
-      'http://169.254.169.254/latest/meta-data/',
+    const badUrls: ReadonlyArray<readonly [string, RegExp]> = [
+      ['file:///etc/passwd', /仅允许 http\/https 协议/],
+      ['javascript:alert(1)', /仅允许 http\/https 协议/],
+      ['data:text/html,<h1>hi</h1>', /仅允许 http\/https 协议/],
+      ['ftp://example.com/file.txt', /仅允许 http\/https 协议/],
+      ['https://user:pass@example.com/secret', /不允许在 URL 中携带认证凭据/],
+      ['http://localhost:8765/', /禁止访问本机或内网域名/],
+      ['http://sub.localhost/', /禁止访问本机或内网域名/],
+      ['http://localhost./', /禁止访问本机或内网域名/],
+      ['http://metadata.google.internal/computeMetadata/v1/', /禁止访问本机或内网域名/],
+      ['http://myhost.local/', /禁止访问本机或内网域名/],
+      ['http://127.0.0.1:8765/', /禁止访问私网、环回、链路本地或元数据 IP/],
+      ['http://[::1]:8765/', /禁止访问私网、环回、链路本地或元数据 IP/],
+      ['http://2130706433/', /禁止访问私网、环回、链路本地或元数据 IP/],
+      ['http://0x7f000001/', /禁止访问私网、环回、链路本地或元数据 IP/],
+      ['http://169.254.169.254/latest/meta-data/', /禁止访问私网、环回、链路本地或元数据 IP/],
     ];
-    for (const bad of badUrls) {
-      assert.throws(() => validateFetchUrlSyntax(bad), `expected ${bad} to be rejected`);
+    for (const [bad, pattern] of badUrls) {
+      assert.throws(() => validateFetchUrlSyntax(bad), pattern, `expected ${bad} to match ${pattern}`);
     }
   });
 
@@ -398,10 +429,73 @@ describe('SSRF protection and URL validation', () => {
     );
   });
 
-  test('validateAndResolveFetchUrl allows public DNS resolution', async () => {
+  test('validateAndResolveFetchUrl returns validated URL and pinned IP', async () => {
     const ac = new AbortController();
     const resolved = await validateAndResolveFetchUrl('https://public.example.com/docs', PUBLIC_LOOKUP, ac.signal);
-    assert.equal(resolved.toString(), 'https://public.example.com/docs');
+    assert.equal(resolved.url.toString(), 'https://public.example.com/docs');
+    assert.deepEqual(resolved.pinnedAddress, {address: '93.184.216.34', family: 4});
+  });
+
+  test('fetchPinnedHttpResponse connects directly to pinned IP without re-resolving DNS, preserves Host, decodes gzip, and keeps redirects manual', async () => {
+    const observedHosts: string[] = [];
+    const server = http.createServer((req, res) => {
+      observedHosts.push(req.headers.host ?? '');
+      if (req.url === '/article') {
+        const html = '<html><head><title>Pinned</title></head><body><main><p>Pinned IP body ok.</p></main></body></html>';
+        const gzipped = zlib.gzipSync(Buffer.from(html, 'utf8'));
+        res.writeHead(200, {
+          'content-type': 'text/html; charset=utf-8',
+          'content-encoding': 'gzip',
+          'content-length': String(gzipped.byteLength),
+        });
+        res.end(gzipped);
+        return;
+      }
+      if (req.url === '/redirect') {
+        res.writeHead(302, {location: 'http://169.254.169.254/latest/meta-data/'});
+        res.end();
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()));
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    const port = address.port;
+
+    try {
+      // Unresolvable synthetic domain proves Node connects via pinnedAddress instead of re-resolving DNS.
+      const articleUrl = new URL(`http://nonexistent-pinned.invalid:${port}/article`);
+      const ac = new AbortController();
+      const res = await fetchPinnedHttpResponse(
+        articleUrl,
+        {address: '127.0.0.1', family: 4},
+        {'user-agent': 'pinned-test'},
+        ac.signal,
+      );
+      assert.equal(res.status, 200);
+      const body = await res.text();
+      assert.match(body, /Pinned IP body ok\./);
+
+      const redirectUrl = new URL(`http://nonexistent-pinned.invalid:${port}/redirect`);
+      const redirectRes = await fetchPinnedHttpResponse(
+        redirectUrl,
+        {address: '127.0.0.1', family: 4},
+        {'user-agent': 'pinned-test'},
+        ac.signal,
+      );
+      assert.equal(redirectRes.status, 302);
+      assert.equal(redirectRes.headers.get('location'), 'http://169.254.169.254/latest/meta-data/');
+
+      assert.deepEqual(observedHosts, [
+        `nonexistent-pinned.invalid:${port}`,
+        `nonexistent-pinned.invalid:${port}`,
+      ]);
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
   });
 });
 
@@ -545,9 +639,10 @@ describe('web_fetch Markdown extraction, pagination, limits, and fallback hints'
     }
   });
 
-  test('does not false-positive fallback on normal articles mentioning Cloudflare or CAPTCHA', async () => {
+  test('does not false-positive fallback on normal long articles mentioning Cloudflare, CAPTCHA, or challenge-platform snippets', async () => {
     const prose =
       'Cloudflare and CAPTCHA systems are widely discussed in web security architecture. ' +
+      'For example, challenge pages often load scripts from /cdn-cgi/challenge-platform/ or set cf-browser-verification markers. ' +
       'This technical blog post explains how modern CDNs mitigate DDoS attacks while preserving fast page loads for legitimate users. '.repeat(6);
     const html = `<html><head><title>Web Security Overview</title></head><body><article><h1>Web Security Overview</h1><p>${prose}</p></article></body></html>`;
     const {webFetch} = getTools({
@@ -559,6 +654,23 @@ describe('web_fetch Markdown extraction, pagination, limits, and fallback hints'
     );
     assert.match(text, /Web Security Overview/);
     assert.doesNotMatch(text, /fallback_suggested/);
+
+    // Explicit cf-mitigated: challenge header must still trigger bot_challenge unconditionally.
+    const {webFetch: cfHeaderFetch} = getTools({
+      fetch: async () =>
+        new Response(html, {
+          status: 200,
+          headers: {'content-type': 'text/html', 'cf-mitigated': 'challenge'},
+        }),
+      lookup: PUBLIC_LOOKUP,
+    });
+    const fallback = JSON.parse(
+      textFromResult(
+        await cfHeaderFetch.execute({url: 'https://public.example.com/security'}, DUMMY_API, makeContext()),
+      ),
+    ) as FetchFallbackHint;
+    assert.equal(fallback.status, 'fallback_suggested');
+    assert.equal(fallback.reason, 'bot_challenge');
   });
 
   test('rejects oversize responses by Content-Length and by streamed byte limit', async () => {
@@ -668,5 +780,59 @@ describe('web_fetch Markdown extraction, pagination, limits, and fallback hints'
     );
     assert.equal(fetchCalls, 0);
     assert.equal(lookupCalls, 0);
+  });
+
+  test('createAgentExtension top-level offline: true is fail-closed and cannot be overridden by webDeps/egoDeps', async () => {
+    let fetchCalls = 0;
+    let lookupCalls = 0;
+    let runnerCalls = 0;
+    const ext = createAgentExtension(() => {}, undefined, {
+      offline: true,
+      webDeps: {
+        offline: false,
+        fetch: async () => {
+          fetchCalls++;
+          return new Response('should never run');
+        },
+        lookup: async () => {
+          lookupCalls++;
+          return [{address: '93.184.216.34', family: 4}];
+        },
+      },
+      egoDeps: {
+        offline: false,
+        runner: async () => {
+          runnerCalls++;
+          return {exitCode: 0, stdout: '', stderr: ''};
+        },
+      },
+    });
+
+    const tools = ext.tools ?? [];
+    const searchTool = tools.find(t => t.name === 'web_search');
+    const fetchTool = tools.find(t => t.name === 'web_fetch');
+    const egoTool = tools.find(t => t.name === 'ego_browser');
+    assert.ok(searchTool && fetchTool && egoTool);
+
+    await assert.rejects(
+      () => (searchTool.execute as (a: unknown, b: unknown, c: unknown) => Promise<unknown>)({query: 'test'}, DUMMY_API, makeContext()),
+      /Offline mode blocks outbound network/,
+    );
+    await assert.rejects(
+      () => (fetchTool.execute as (a: unknown, b: unknown, c: unknown) => Promise<unknown>)({url: 'https://example.com'}, DUMMY_API, makeContext()),
+      /Offline mode blocks outbound network/,
+    );
+    await assert.rejects(
+      () =>
+        (egoTool.execute as (a: unknown, b: unknown, c: unknown) => Promise<unknown>)(
+          {action: 'open', url: 'https://example.com'},
+          DUMMY_API,
+          makeContext(),
+        ),
+      /Offline mode/i,
+    );
+    assert.equal(fetchCalls, 0);
+    assert.equal(lookupCalls, 0);
+    assert.equal(runnerCalls, 0);
   });
 });
