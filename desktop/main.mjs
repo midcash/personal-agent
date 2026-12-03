@@ -73,16 +73,28 @@ function parseCliArgs(argv) {
 
   let normalizedUrl;
   if (url !== undefined) {
+    const trimmedUrl = url.trim();
     let parsed;
     try {
-      parsed = new URL(url.trim());
+      parsed = new URL(trimmedUrl);
     } catch {
       throw new Error(`Invalid --url value: ${url}`);
     }
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      throw new Error(`Unsupported --url protocol: ${parsed.protocol}`);
+    if (
+      parsed.protocol !== 'http:' ||
+      parsed.hostname !== '127.0.0.1' ||
+      parsed.username ||
+      parsed.password ||
+      parsed.pathname !== '/' ||
+      parsed.search ||
+      parsed.hash ||
+      trimmedUrl.includes('?') ||
+      trimmedUrl.includes('#') ||
+      trimmedUrl.includes('@')
+    ) {
+      throw new Error(`Unsupported --url "${url}": only local http://127.0.0.1:<port> URLs are allowed`);
     }
-    normalizedUrl = `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, '');
+    normalizedUrl = parsed.origin;
   }
 
   return {

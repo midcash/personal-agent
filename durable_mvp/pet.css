@@ -556,7 +556,7 @@ body.browser-preview .pet-stage {
 }
 
 .bubble-composer textarea::placeholder {
-  color: var(--text-subtle);
+  color: var(--text-muted);
 }
 
 .composer-bar {

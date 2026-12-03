@@ -31,7 +31,7 @@ npm.cmd run pet:deepseek
 - `--mode offline|deepseek`：运行模式，默认 `offline`。
 - `--data <dir>`：指定独立数据目录，透传给 `durable_mvp/server.ts`。
 - `--port <port>`：后端监听端口，默认 `0`（自动分配空闲端口）。
-- `--url <http://127.0.0.1:PORT>`：直接附着到已运行的后端，不拉起子进程。
+- `--url <http://127.0.0.1:PORT>`：直接附着到已运行的本地后端，不拉起子进程；出于安全限制（桌宠窗口会加载 `preload.cjs`），仅允许本地 `http://127.0.0.1:<port>` 地址（拒绝 `https:`、非 `127.0.0.1` 主机、内嵌凭据以及非根路径、查询串或片段）。
 - `--smoke-test`：启动后端、加载 `/pet` 并校验 `window.desktopPet` 预加载桥接，成功后输出 `DESKTOP_PET_SMOKE_OK <url>` 并自动清理退出。
 
 环境变量 `PERSONAL_AGENT_NODE` 可覆盖用于启动 `durable_mvp/server.ts` 的 Node 22.19+ 可执行文件路径（默认使用 `PATH` 中的 `node`）。

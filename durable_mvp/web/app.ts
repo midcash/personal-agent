@@ -4,11 +4,12 @@ import {setupCalendar} from './calendar.js';
 import {setupConversation} from './conversation.js';
 import {element, errorMessage, setText} from './dom.js';
 import {setupLayout} from './layout.js';
+import {readPendingPrompt, samePendingPrompt, setupPendingSync, writePendingPrompt} from './pending-sync.js';
 
-const pendingKey = 'durable-mvp-pending';
 const conversationKey = 'personal-agent-conversation-id';
 let pending = readPendingPrompt();
 let activeConversationId = readSavedConversationId();
+let deferredConversationSync: {hasValue: boolean; id: number | undefined} = {hasValue: false, id: undefined};
 let sending = false;
 let healthy = false;
 let current: State | undefined;
@@ -43,25 +44,17 @@ function saveConversationId(id: number | undefined): void {
   }
 }
 
-function readPendingPrompt(): Prompt | null {
-  try {
-    const value: unknown = JSON.parse(sessionStorage.getItem(pendingKey) || 'null');
-    if (value && typeof value === 'object' && 'text' in value && 'requestId' in value
-        && typeof value.text === 'string' && typeof value.requestId === 'string') {
-      const conversationId = 'conversationId' in value && typeof value.conversationId === 'number' &&
-        Number.isSafeInteger(value.conversationId) && value.conversationId > 0
-        ? value.conversationId
-        : undefined;
-      return {
-        text: value.text,
-        requestId: value.requestId,
-        ...(conversationId !== undefined ? {conversationId} : {}),
-      };
-    }
-  } catch {
-    // Invalid session data cannot be retried.
-  }
-  return null;
+function clearDeferredConversationSync(): void {
+  deferredConversationSync = {hasValue: false, id: undefined};
+}
+
+function applyDeferredConversationSync(): boolean {
+  if (!deferredConversationSync.hasValue || sending || pending) return false;
+  const nextId = deferredConversationSync.id;
+  clearDeferredConversationSync();
+  if (nextId === activeConversationId) return false;
+  activeConversationId = nextId;
+  return true;
 }
 
 function canQueuePrompt() {
@@ -117,6 +110,7 @@ function controls() {
 
 async function refresh() {
   const id = ++refreshId;
+  applyDeferredConversationSync();
   try {
     let state: State;
     try {
@@ -124,7 +118,7 @@ async function refresh() {
     } catch (error) {
       if (error instanceof HttpStatusError && error.status === 404 && activeConversationId !== undefined) {
         activeConversationId = undefined;
-        saveConversationId(undefined);
+        if (!deferredConversationSync.hasValue) saveConversationId(undefined);
         state = await loadState();
       } else {
         throw error;
@@ -132,9 +126,20 @@ async function refresh() {
     }
     if (id !== refreshId) return;
     healthy = true;
+    if (deferredConversationSync.hasValue && !sending && !pending) {
+      const nextId = deferredConversationSync.id;
+      clearDeferredConversationSync();
+      if (nextId !== state.conversationId) {
+        activeConversationId = nextId;
+        await refresh();
+        return;
+      }
+    }
     current = state;
-    activeConversationId = state.conversationId;
-    saveConversationId(state.conversationId);
+    if (!deferredConversationSync.hasValue) {
+      activeConversationId = state.conversationId;
+      saveConversationId(state.conversationId);
+    }
     renderConversation(state);
     calendar.render(state.calendar);
     calendar.retryIfFailed();
@@ -155,6 +160,7 @@ async function refresh() {
 
 async function selectConversation(id: number) {
   if (!healthy || sending || pending || id === activeConversationId) return;
+  clearDeferredConversationSync();
   activeConversationId = id;
   saveConversationId(id);
   setText('error', '');
@@ -164,11 +170,13 @@ async function selectConversation(id: number) {
 
 async function handleCreateConversation() {
   if (!healthy || sending || pending) return;
+  clearDeferredConversationSync();
   sending = true;
   controls();
   setText('error', '');
   try {
     const created = await createConversation();
+    clearDeferredConversationSync();
     activeConversationId = created.id;
     saveConversationId(created.id);
     if (location.hash === '#/notes') location.hash = '#/chat';
@@ -176,6 +184,7 @@ async function handleCreateConversation() {
     setText('error', errorMessage(error));
   } finally {
     sending = false;
+    applyDeferredConversationSync();
     await refresh();
   }
 }
@@ -192,6 +201,7 @@ async function handleSwitchModel(modelId: string) {
     setText('error', errorMessage(error));
   } finally {
     sending = false;
+    applyDeferredConversationSync();
     await refresh();
   }
 }
@@ -204,7 +214,7 @@ function queuePrompt(text: string) {
     requestId: crypto.randomUUID(),
     ...(conversationId !== undefined ? {conversationId} : {}),
   };
-  sessionStorage.setItem(pendingKey, JSON.stringify(pending));
+  writePendingPrompt(pending);
   void submit(pending);
 }
 
@@ -219,11 +229,12 @@ async function submit(prompt: Prompt) {
       composerText.style.height = '';
     }
     pending = null;
-    sessionStorage.removeItem(pendingKey);
+    writePendingPrompt(null);
   } catch (error) {
     setText('error', errorMessage(error) + '。请求未确认，可用相同 ID 重试。');
   } finally {
     sending = false;
+    applyDeferredConversationSync();
     await refresh();
   }
 }
@@ -249,14 +260,40 @@ composerText.addEventListener('keydown', event => {
   }
 });
 window.addEventListener('storage', event => {
-  if (event.key !== conversationKey || !healthy || sending || pending) return;
+  if (event.storageArea && event.storageArea !== localStorage) return;
+  if (event.key !== conversationKey && event.key !== null) return;
   const synced = readSavedConversationId();
-  if (synced !== undefined && synced !== activeConversationId) {
+  if (!healthy || sending || pending) {
+    deferredConversationSync = {hasValue: true, id: synced};
+    return;
+  }
+  clearDeferredConversationSync();
+  if (synced !== activeConversationId) {
     activeConversationId = synced;
     void refresh();
   }
 });
-element('retry').onclick = () => { if (pending) void submit(pending); };
+setupPendingSync(
+  () => pending,
+  remotePending => {
+    if (samePendingPrompt(pending, remotePending)) return;
+    const hadPending = pending !== null;
+    pending = remotePending;
+    if (remotePending) {
+      if (!connectionError && !element('error').textContent) {
+        setText('error', '有未确认提交的请求，可用相同 ID 重试。');
+      }
+    } else if (hadPending && !connectionError) {
+      setText('error', '');
+    }
+    const synced = !sending && applyDeferredConversationSync();
+    controls();
+    if (!sending && (synced || (hadPending && healthy))) {
+      void refresh();
+    }
+  },
+);
+element('retry').onclick = () => { if (pending && healthy && !sending) void submit(pending); };
 element('new-conversation').onclick = () => { void handleCreateConversation(); };
 element('new-conversation-compact').onclick = () => { void handleCreateConversation(); };
 element('conversation-select', HTMLSelectElement).onchange = event => {
@@ -283,6 +320,7 @@ element('cancel').onclick = async () => {
     setText('error', errorMessage(error));
   } finally {
     sending = false;
+    applyDeferredConversationSync();
     await refresh();
   }
 };
@@ -297,6 +335,7 @@ element('timer').onclick = async () => {
     setText('error', errorMessage(error));
   } finally {
     sending = false;
+    applyDeferredConversationSync();
     await refresh();
   }
 };

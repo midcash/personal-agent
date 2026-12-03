@@ -1,6 +1,7 @@
 import {HttpStatusError, loadState, sendAction, sendPrompt} from './api.js';
 import type {CalendarEvent, PendingEvent, Prompt, State} from './api.js';
 import {element, errorMessage, setText} from './dom.js';
+import {readPendingPrompt, samePendingPrompt, setupPendingSync, writePendingPrompt} from './pending-sync.js';
 import {createPetCat} from './pet-cat.js';
 import type {PetMood} from './pet-cat.js';
 
@@ -21,7 +22,6 @@ type PetState = State & {fatal?: boolean};
 type PetMessage = State['messages'][number] & {error?: boolean};
 
 const CONVERSATION_KEY = 'personal-agent-conversation-id';
-const PENDING_KEY = 'durable-mvp-pet-pending';
 const DISPLAY_ZONE = 'Etc/GMT-8';
 const HAPPY_DURATION_MS = 3500;
 const MAX_VISIBLE_MESSAGES = 24;
@@ -69,6 +69,7 @@ if (bridge) {
 const cat = createPetCat(canvasEl);
 
 let activeConversationId = readSavedConversationId();
+let deferredConversationSync: {hasValue: boolean; id: number | undefined} = {hasValue: false, id: undefined};
 let pending = readPendingPrompt();
 let sending = false;
 let healthy = false;
@@ -119,34 +120,17 @@ function saveConversationId(id: number | undefined): void {
   }
 }
 
-function readPendingPrompt(): Prompt | null {
-  try {
-    const value: unknown = JSON.parse(sessionStorage.getItem(PENDING_KEY) || 'null');
-    if (
-      value &&
-      typeof value === 'object' &&
-      'text' in value &&
-      'requestId' in value &&
-      typeof value.text === 'string' &&
-      typeof value.requestId === 'string'
-    ) {
-      const conversationId =
-        'conversationId' in value &&
-        typeof value.conversationId === 'number' &&
-        Number.isSafeInteger(value.conversationId) &&
-        value.conversationId > 0
-          ? value.conversationId
-          : undefined;
-      return {
-        text: value.text,
-        requestId: value.requestId,
-        ...(conversationId !== undefined ? {conversationId} : {}),
-      };
-    }
-  } catch {
-    // Ignore invalid session data.
-  }
-  return null;
+function clearDeferredConversationSync(): void {
+  deferredConversationSync = {hasValue: false, id: undefined};
+}
+
+function applyDeferredConversationSync(): boolean {
+  if (!deferredConversationSync.hasValue || sending || pending) return false;
+  const nextId = deferredConversationSync.id;
+  clearDeferredConversationSync();
+  if (nextId === activeConversationId) return false;
+  activeConversationId = nextId;
+  return true;
 }
 
 function formatRange(start: string, end: string): string {
@@ -295,10 +279,10 @@ function updateControls(): void {
   const canSend = canQueuePrompt();
   sendBtn.disabled = !canSend;
   cancelBtn.hidden = !current?.busy;
-  cancelBtn.disabled = !healthy || !current?.busy || sending;
+  cancelBtn.disabled = !healthy || !!current?.fatal || !current?.busy || sending;
 
   retryBtn.hidden = !pending;
-  retryBtn.disabled = !healthy || sending;
+  retryBtn.disabled = !healthy || !!current?.fatal || sending;
   errorBarEl.hidden = !errorText && !pending;
 
   let statusText = '就绪 · Enter 发送';
@@ -310,6 +294,7 @@ function updateControls(): void {
 
   let pendingHint = '';
   if (!healthy) pendingHint = '连接中断';
+  else if (current?.fatal) pendingHint = '服务异常';
   else if (pending) pendingHint = '请先重试待发请求';
   else if (sending || current?.busy) pendingHint = '会话处理中';
   else pendingHint = 'UTC+8';
@@ -457,6 +442,7 @@ function renderState(state: PetState): void {
 
 async function refresh(): Promise<void> {
   const id = ++refreshId;
+  applyDeferredConversationSync();
   try {
     let state: PetState;
     try {
@@ -464,7 +450,7 @@ async function refresh(): Promise<void> {
     } catch (error) {
       if (error instanceof HttpStatusError && error.status === 404 && activeConversationId !== undefined) {
         activeConversationId = undefined;
-        saveConversationId(undefined);
+        if (!deferredConversationSync.hasValue) saveConversationId(undefined);
         state = (await loadState()) as PetState;
       } else {
         throw error;
@@ -473,9 +459,20 @@ async function refresh(): Promise<void> {
     if (id !== refreshId) return;
 
     healthy = true;
+    if (deferredConversationSync.hasValue && !sending && !pending) {
+      const nextId = deferredConversationSync.id;
+      clearDeferredConversationSync();
+      if (nextId !== state.conversationId) {
+        activeConversationId = nextId;
+        await refresh();
+        return;
+      }
+    }
     current = state;
-    activeConversationId = state.conversationId;
-    saveConversationId(state.conversationId);
+    if (!deferredConversationSync.hasValue) {
+      activeConversationId = state.conversationId;
+      saveConversationId(state.conversationId);
+    }
     renderState(state);
 
     if (connectionError) {
@@ -501,11 +498,7 @@ function queuePrompt(text: string): void {
     requestId: crypto.randomUUID(),
     ...(conversationId !== undefined ? {conversationId} : {}),
   };
-  try {
-    sessionStorage.setItem(PENDING_KEY, JSON.stringify(pending));
-  } catch {
-    // Ignore storage unavailability.
-  }
+  writePendingPrompt(pending);
   void submitPrompt(pending);
 }
 
@@ -520,15 +513,12 @@ async function submitPrompt(prompt: Prompt): Promise<void> {
       autoResizeComposer();
     }
     pending = null;
-    try {
-      sessionStorage.removeItem(PENDING_KEY);
-    } catch {
-      // Ignore storage unavailability.
-    }
+    writePendingPrompt(null);
   } catch (error) {
     setError(`${errorMessage(error)}。请求未确认，可用相同 ID 重试。`);
   } finally {
     sending = false;
+    applyDeferredConversationSync();
     await refresh();
   }
 }
@@ -649,11 +639,11 @@ composerInput.addEventListener('keydown', event => {
 });
 
 retryBtn.addEventListener('click', () => {
-  if (pending) void submitPrompt(pending);
+  if (pending && healthy && !current?.fatal && !sending) void submitPrompt(pending);
 });
 
 cancelBtn.addEventListener('click', async () => {
-  if (!healthy || !current?.busy || sending) return;
+  if (!healthy || current?.fatal || !current?.busy || sending) return;
   sending = true;
   updateControls();
   setError('');
@@ -663,19 +653,47 @@ cancelBtn.addEventListener('click', async () => {
     setError(errorMessage(error));
   } finally {
     sending = false;
+    applyDeferredConversationSync();
     await refresh();
   }
 });
 
 // Keep active conversation synced if main calendar panel changes it
 window.addEventListener('storage', event => {
-  if (event.key !== CONVERSATION_KEY) return;
+  if (event.storageArea && event.storageArea !== localStorage) return;
+  if (event.key !== CONVERSATION_KEY && event.key !== null) return;
   const nextId = readSavedConversationId();
+  if (!healthy || sending || pending) {
+    deferredConversationSync = {hasValue: true, id: nextId};
+    return;
+  }
+  clearDeferredConversationSync();
   if (nextId !== activeConversationId) {
     activeConversationId = nextId;
     void refresh();
   }
 });
+
+setupPendingSync(
+  () => pending,
+  remotePending => {
+    if (samePendingPrompt(pending, remotePending)) return;
+    const hadPending = pending !== null;
+    pending = remotePending;
+    if (remotePending) {
+      if (!connectionError && !errorText) {
+        setError('有未确认提交的请求，可用相同 ID 重试。');
+      }
+    } else if (hadPending && !connectionError) {
+      setError('');
+    }
+    const synced = !sending && applyDeferredConversationSync();
+    updateControls();
+    if (!sending && (synced || (hadPending && healthy))) {
+      void refresh();
+    }
+  },
+);
 
 async function poll(): Promise<void> {
   await refresh();

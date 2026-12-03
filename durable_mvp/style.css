@@ -20,7 +20,7 @@
   --text:#36261B;
   --muted:#6D5645;
   --subtle:#78614F;
-  --placeholder:#8C7563;
+  --placeholder:#78614F;
 
   /* Primary Ginger Accent */
   --accent:#E8873A;
@@ -681,7 +681,7 @@ button:disabled{opacity:.46;cursor:default;box-shadow:none}
   font-size:11px;
 }
 .composer-hint a{
-  color:var(--accent-btn);
+  color:var(--accent-btn-hover);
   font-weight:600;
   text-underline-offset:3px;
 }
