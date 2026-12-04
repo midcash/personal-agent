@@ -14,7 +14,7 @@
   },
   "include": [
     "durable_mvp/*.ts",
-    "scripts/*.ts",
+    "scripts/**/*.ts",
     "tests/*.ts",
     "verification/durable-mvp/*.ts"
   ]

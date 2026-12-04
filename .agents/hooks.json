@@ -1,0 +1,25 @@
+{
+  "safety-gate": {
+    "PreToolUse": [
+      {
+        "matcher": "read_file|edit_file|write_file|run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ../scripts/hooks/pre-tool-guard.ts",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
+  "stop-check": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ../scripts/hooks/stop-gate.ts",
+        "timeout": 25
+      }
+    ]
+  }
+}
