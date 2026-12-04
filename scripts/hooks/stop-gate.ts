@@ -144,7 +144,7 @@ export function evaluateStopHook(
   return {
     decision: 'continue',
     reason:
-      'Fast harness/typecheck failed before stopping. Fix the issues below and re-run `npm run check:fast`:\n' +
+      "Fast harness/typecheck failed before stopping. Fix issues caused by this turn's changes and re-run `npm run check:fast`. If a failure comes from pre-existing user changes unrelated to this turn, do NOT modify or overwrite those files—report the failure to the user instead:\n" +
       trimmedOutput,
   };
 }

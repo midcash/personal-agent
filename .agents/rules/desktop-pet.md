@@ -1,6 +1,6 @@
 ---
 trigger: glob
-globs: "desktop/**"
+globs: "**/desktop/**"
 description: Electron 像素小猫桌宠壳依赖隔离、URL 安全白名单与后端子进程生命周期规范
 ---
 

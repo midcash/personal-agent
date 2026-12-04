@@ -113,11 +113,21 @@ describe('pre-tool-guard (pure evaluation)', () => {
     }
   });
 
-  test('run_command denies force push and git reset --hard', () => {
+  test('run_command denies force push variants, forced refspecs, and git reset --hard', () => {
     const blockedCommands = [
       'git push --force',
       'git push -f origin feat',
       'git push --force-with-lease origin feat',
+      'git push --force-if-includes origin feat',
+      'git push --mirror origin',
+      'git push origin --force',
+      'git push --signed --force origin feat',
+      'git push --signed -f origin feat',
+      'git push --signed +HEAD',
+      'git push --repo --force origin feat',
+      'git push origin +main:main',
+      'git push origin -- +HEAD',
+      'git push origin +refs/heads/main',
       'git -C subdir push -f',
       'git reset --hard',
       'git reset --hard HEAD~1',
@@ -132,6 +142,9 @@ describe('pre-tool-guard (pure evaluation)', () => {
 
     const allowedCommands = [
       'git push origin chore/workflow-improvements',
+      'git push -o ci.skip origin chore/workflow-improvements',
+      'git push --repo upstream main',
+      'git push --signed=if-asked origin feat',
       'git reset --soft HEAD~1',
       'git status --short --branch',
       'npm run check',
@@ -139,6 +152,210 @@ describe('pre-tool-guard (pure evaluation)', () => {
     for (const cmd of allowedCommands) {
       const res = evaluatePreToolUse({
         toolCall: {name: 'run_command', args: {command: cmd}},
+      });
+      assert.equal(res.decision, 'allow', `expected allow for ${cmd}`);
+    }
+  });
+
+  test('run_command denies bulk destructive working-tree wipes (clean/checkout/restore)', () => {
+    const blockedCommands = [
+      'git clean -fd',
+      'git clean -fdx',
+      'git clean -df',
+      'git clean --force',
+      'git checkout -- .',
+      'git checkout .',
+      'git checkout HEAD -- .',
+      'git checkout -- ./',
+      'git checkout -- :/',
+      'git restore .',
+      'git restore --worktree .',
+      'git restore --staged --worktree .',
+      'git restore -SW .',
+      'git restore -- .',
+      'git restore :/',
+    ];
+    for (const cmd of blockedCommands) {
+      const res = evaluatePreToolUse({
+        toolCall: {name: 'run_command', args: {CommandLine: cmd}},
+      });
+      assert.equal(res.decision, 'deny', `expected deny for ${cmd}`);
+    }
+
+    const allowedCommands = [
+      'git clean -n',
+      'git clean --dry-run',
+      'git checkout -b feat/x',
+      'git checkout main',
+      'git checkout -- README.md',
+      'git restore README.md',
+      'git restore --staged README.md',
+      'git restore --staged .',
+      'git restore -S .',
+    ];
+    for (const cmd of allowedCommands) {
+      const res = evaluatePreToolUse({
+        toolCall: {name: 'run_command', args: {CommandLine: cmd}},
+      });
+      assert.equal(res.decision, 'allow', `expected allow for ${cmd}`);
+    }
+  });
+
+  test('narrows experiments/ false positives for node_modules, external paths, search, and git inspect', () => {
+    // node_modules paths containing "experiments" are allowed
+    assert.equal(
+      evaluatePreToolUse({
+        workspacePaths: [REPO_ROOT],
+        toolCall: {name: 'read_file', args: {Path: 'node_modules/pkg/experiments/index.js'}},
+      }).decision,
+      'allow',
+    );
+    assert.equal(
+      evaluatePreToolUse({
+        toolCall: {name: 'read_file', args: {Path: 'node_modules/pkg/experiments/index.js'}},
+      }).decision,
+      'allow',
+    );
+
+    // Path traversal out of node_modules or into .durable-mvp/deepseek is denied
+    for (const traversalPath of [
+      'node_modules/../experiments/secret.json',
+      '.durable-mvp/foo/../deepseek/session.sqlite',
+    ]) {
+      assert.equal(
+        evaluatePreToolUse({
+          workspacePaths: [REPO_ROOT],
+          toolCall: {name: 'read_file', args: {Path: traversalPath}},
+        }).decision,
+        'deny',
+        `expected deny with workspaceRoot for ${traversalPath}`,
+      );
+      assert.equal(
+        evaluatePreToolUse({
+          toolCall: {name: 'read_file', args: {Path: traversalPath}},
+        }).decision,
+        'deny',
+        `expected deny without workspaceRoot for ${traversalPath}`,
+      );
+    }
+
+    // External path outside workspaceRoot is allowed; inside workspaceRoot is denied
+    assert.equal(
+      evaluatePreToolUse({
+        workspacePaths: ['/repo'],
+        toolCall: {name: 'read_file', args: {Path: '/external/experiments/foo.txt'}},
+      }).decision,
+      'allow',
+    );
+    assert.equal(
+      evaluatePreToolUse({
+        workspacePaths: ['/repo'],
+        toolCall: {name: 'read_file', args: {Path: '/repo/experiments/foo.txt'}},
+      }).decision,
+      'deny',
+    );
+
+    // Search commands: pattern mentioning experiments/ is allowed, searching inside experiments/ or .env is denied
+    for (const cmd of [
+      'rg "experiments/" AGENTS.md',
+      'rg -n -e "experiments/" AGENTS.md',
+      'grep -c "experiments/" AGENTS.md',
+      'Select-String -Pattern "experiments/" -Path AGENTS.md',
+      'Select-String -Path AGENTS.md -Pattern "experiments/"',
+      'git log -- experiments/',
+      'git diff -- experiments/foo.txt',
+      'git show HEAD:experiments/foo.txt',
+      'git grep foo -- experiments/',
+    ]) {
+      const res = evaluatePreToolUse({
+        workspacePaths: [REPO_ROOT],
+        toolCall: {name: 'run_command', args: {CommandLine: cmd}},
+      });
+      assert.equal(res.decision, 'allow', `expected allow for ${cmd}`);
+    }
+
+    for (const cmd of [
+      'rg foo experiments/',
+      'rg -e foo experiments/data.txt',
+      'rg "experiments/" .env',
+      'rg --files .durable-mvp/deepseek',
+      'rg --files experiments/',
+      'grep -f .env README.md',
+      'grep -f experiments/patterns.txt README.md',
+      'Select-String -Pattern "experiments/" -Path experiments/secret.txt',
+      'Select-String -Path .env -Pattern "KEY"',
+      'Select-String -Path .durable-mvp/deepseek/x -Pattern "foo"',
+      'Select-String -Path experiments/secret.txt -Pattern "foo"',
+      'git diff .env',
+      'git diff --no-index README.md experiments/secret.txt',
+      'git grep --no-index foo experiments/',
+      'git grep --untracked foo experiments/',
+    ]) {
+      const res = evaluatePreToolUse({
+        workspacePaths: [REPO_ROOT],
+        toolCall: {name: 'run_command', args: {CommandLine: cmd}},
+      });
+      assert.equal(res.decision, 'deny', `expected deny for ${cmd}`);
+    }
+  });
+
+  test('returns force_ask when modifying .agents/hooks.json or scripts/hooks/', () => {
+    for (const toolName of ['edit_file', 'write_file']) {
+      for (const target of [
+        '.agents/hooks.json',
+        'scripts/hooks/pre-tool-guard.ts',
+        'scripts\\hooks\\stop-gate.ts',
+      ]) {
+        const res = evaluatePreToolUse({
+          workspacePaths: [REPO_ROOT],
+          toolCall: {name: toolName, args: {Path: target}},
+        });
+        assert.equal(res.decision, 'force_ask', `expected force_ask for ${toolName} ${target}`);
+      }
+    }
+
+    // read_file on hook files and edits on tests/hooks.test.ts remain allowed
+    assert.equal(
+      evaluatePreToolUse({
+        workspacePaths: [REPO_ROOT],
+        toolCall: {name: 'read_file', args: {Path: '.agents/hooks.json'}},
+      }).decision,
+      'allow',
+    );
+    assert.equal(
+      evaluatePreToolUse({
+        workspacePaths: [REPO_ROOT],
+        toolCall: {name: 'edit_file', args: {Path: 'tests/hooks.test.ts'}},
+      }).decision,
+      'allow',
+    );
+
+    for (const cmd of [
+      'rm .agents/hooks.json',
+      'Remove-Item scripts/hooks/stop-gate.ts',
+      'cp evil.json .agents/hooks.json',
+      'copy evil.json scripts\\hooks\\stop-gate.ts',
+      'Copy-Item evil.json .agents/hooks.json',
+      'tee .agents/hooks.json',
+      "echo '{}' > .agents/hooks.json",
+      'cat x >> scripts/hooks/pre-tool-guard.ts',
+    ]) {
+      const res = evaluatePreToolUse({
+        workspacePaths: [REPO_ROOT],
+        toolCall: {name: 'run_command', args: {CommandLine: cmd}},
+      });
+      assert.equal(res.decision, 'force_ask', `expected force_ask for ${cmd}`);
+    }
+
+    for (const cmd of [
+      'node ../scripts/hooks/pre-tool-guard.ts',
+      'node --test tests/hooks.test.ts',
+      'git status',
+      'git diff scripts/hooks/stop-gate.ts',
+    ]) {
+      const res = evaluatePreToolUse({
+        workspacePaths: [REPO_ROOT],
+        toolCall: {name: 'run_command', args: {CommandLine: cmd}},
       });
       assert.equal(res.decision, 'allow', `expected allow for ${cmd}`);
     }
@@ -317,6 +534,8 @@ describe('stop-gate (pure evaluation)', () => {
     assert.equal(failRes.decision, 'continue');
     if (failRes.decision === 'continue') {
       assert.ok(failRes.reason.includes('npm run check:fast'));
+      assert.ok(failRes.reason.includes("Fix issues caused by this turn's changes"));
+      assert.ok(failRes.reason.includes('do NOT modify or overwrite those files'));
       assert.ok(failRes.reason.includes('tsc error TS2322'));
     }
 

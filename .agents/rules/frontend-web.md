@@ -1,6 +1,6 @@
 ---
 trigger: glob
-globs: "durable_mvp/web/**, durable_mvp/*.html, durable_mvp/*.css"
+globs: "**/durable_mvp/web/**, **/durable_mvp/*.html, **/durable_mvp/*.css"
 description: Web 前端浏览器原生 ESM、零外部 CDN、固定 UTC+8 显示与状态同步规范
 ---
 

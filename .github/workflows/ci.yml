@@ -30,7 +30,7 @@ jobs:
         run: npm.cmd run check
 
       - name: Warn on adjudicating baseline changes
-        if: github.event_name == 'pull_request'
+        if: (success() || failure()) && github.event_name == 'pull_request'
         shell: pwsh
         run: |
           $baseSha = "${{ github.event.pull_request.base.sha }}"
@@ -44,6 +44,7 @@ jobs:
             '^scripts/harness-check\.ts$',
             '^scripts/generate-schema-doc\.ts$',
             '^scripts/hooks/',
+            '^\.agents/rules/',
             '^\.agents/hooks\.json$',
             '^\.github/workflows/'
           )

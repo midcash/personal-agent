@@ -47,8 +47,8 @@ L0 基础层:       calendar-time.ts, env.ts, documents.ts
 ### 独立表现层
 
 - **Web 前端（`durable_mvp/web/`）**：
-  - 纯浏览器原生 ES 模块，经 `durable_mvp/tsconfig.web.json` 编译为标准 JS 输出至 `dist/web/`，配合 `durable_mvp/index.html`、`durable_mvp/pet.html`、`durable_mvp/style.css` 与 `durable_mvp/pet.css` 运行。
-  - 严禁导入 `node:*` 内置模块，严禁导入任何 `durable_mvp/` 服务端 TypeScript 文件，仅允许在 `durable_mvp/web/` 内部互相导入。
+  - 纯浏览器原生 ES 模块，经 `durable_mvp/tsconfig.web.json` 编译为标准 JS 输出至 `durable_mvp/dist/web/`（由 `npm run build` 生成，`.gitignore` 忽略），配合 `durable_mvp/index.html`、`durable_mvp/pet.html`、`durable_mvp/style.css` 与 `durable_mvp/pet.css` 运行。
+  - 主面板入口为 `durable_mvp/web/app.ts`，桌宠气泡入口为 `durable_mvp/web/pet.ts`；严禁导入 `node:*` 内置模块，严禁导入任何 `durable_mvp/` 服务端 TypeScript 文件，仅允许在 `durable_mvp/web/` 内部互相导入。
 - **桌面壳（`desktop/`）**：
   - 独立 Electron 应用（`desktop/main.mjs` 与 `desktop/preload.cjs`），依赖隔离在 `desktop/package.json` 内。
   - 负责拉起本地 `durable_mvp/server.ts` 子进程或附着已校验的 `http://127.0.0.1:<port>`，退出时必须清理子进程释放数据目录锁。

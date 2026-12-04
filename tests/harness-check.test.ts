@@ -64,11 +64,15 @@ describe('harness-check', () => {
 
     write(
       '.agents/rules/backend.md',
-      '---\ntrigger: glob\nglobs: "durable_mvp/*.ts"\ndescription: Backend rules\n---\nGlobs `durable_mvp/web/*` and `tests/*.test.ts` and `docs/adr/`.\n',
+      '---\ntrigger: glob\nglobs: "**/durable_mvp/*.ts"\ndescription: Backend rules\n---\nGlobs `durable_mvp/web/*` and `tests/*.test.ts` and `docs/adr/`.\n',
     );
     write(
       '.agents/skills/verify/SKILL.md',
-      '---\nname: verify\ndescription: Verify changes\n---\nSee [PB](../../../docs/product-behavior.md).\n',
+      '---\nname: verify\ndescription: Verify changes\n---\nSee [PB](../../../docs/product-behavior.md) and [tpl](./references/unit-test-template.md).\n',
+    );
+    write(
+      '.agents/skills/verify/references/unit-test-template.md',
+      '# Unit Test Template\nSee [PB](../../../../docs/product-behavior.md).\n',
     );
     write('scripts/hooks/pre-tool-guard.ts', 'export {}\n');
     write(
@@ -143,6 +147,13 @@ describe('harness-check', () => {
     assertAllHaveFix(findHarnessProblems(root), /missing\.md/);
 
     createValidFixture();
+    write(
+      '.agents/skills/verify/references/unit-test-template.md',
+      '# Template\n[bad](../../../../docs/missing-from-ref.md)\n',
+    );
+    assertAllHaveFix(findHarnessProblems(root), /missing-from-ref\.md/);
+
+    createValidFixture();
     write('docs/adr/003-sample.md', '# ADR\n[broken](../missing-adr-target.md)\n');
     assertAllHaveFix(findHarnessProblems(root), /missing-adr-target\.md/);
 
@@ -171,6 +182,33 @@ describe('harness-check', () => {
     createValidFixture();
     write('.agents/rules/missing-globs.md', '---\ntrigger: glob\ndescription: no globs\n---\n');
     assertAllHaveFix(findHarnessProblems(root), /missing globs/);
+
+    createValidFixture();
+    write('.agents/rules/glob-alias.md', '---\ntrigger: glob\nglob: "**/durable_mvp/*.ts"\ndescription: alias\n---\n');
+    assertAllHaveFix(findHarnessProblems(root), /frontmatter key "glob" is not supported/);
+
+    createValidFixture();
+    write('.agents/rules/missing-prefix.md', '---\ntrigger: glob\nglobs: "durable_mvp/*.ts"\ndescription: rel\n---\n');
+    assertAllHaveFix(findHarnessProblems(root), /missing "\*\*\/"/);
+
+    createValidFixture();
+    write('.agents/rules/brace-glob.md', '---\ntrigger: glob\nglobs: "**/durable_mvp/*.{ts,js}"\ndescription: brace\n---\n');
+    assertAllHaveFix(findHarnessProblems(root), /uses brace expansion/);
+
+    createValidFixture();
+    write('.agents/rules/empty-seg.md', '---\ntrigger: glob\nglobs: "**/durable_mvp/*.ts, "\ndescription: empty\n---\n');
+    assertAllHaveFix(findHarnessProblems(root), /empty segment/);
+
+    createValidFixture();
+    write(
+      '.agents/rules/yaml-list.md',
+      '---\ntrigger: glob\nglobs:\n  - "**/durable_mvp/*.ts"\ndescription: list\n---\n',
+    );
+    assertAllHaveFix(findHarnessProblems(root), /uses a YAML list/);
+
+    createValidFixture();
+    write('.agents/rules/backslash.md', '---\ntrigger: glob\nglobs: "durable_mvp\\\\*.ts"\ndescription: win\n---\n');
+    assertAllHaveFix(findHarnessProblems(root), /contains a backslash/);
 
     createValidFixture();
     write('.agents/rules/missing-desc.md', '---\ntrigger: model_decision\n---\n');

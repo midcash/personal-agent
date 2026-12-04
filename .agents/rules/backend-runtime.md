@@ -1,6 +1,6 @@
 ---
 trigger: glob
-globs: "durable_mvp/*.ts"
+globs: "**/durable_mvp/*.ts"
 description: 后端运行时分层依赖、确定性 UTC+8 时间、SQLite 事务幂等、离线隔离与 SSRF 防御规范
 ---
 

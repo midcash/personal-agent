@@ -157,7 +157,10 @@ function collectLiveDocs(root: string): {rel: string; checkBackticks: boolean}[]
   }
 
   const skillsDir = path.join(root, '.agents/skills');
-  for (const full of walkFiles(skillsDir, rel => path.posix.basename(rel) === 'SKILL.md')) {
+  for (const full of walkFiles(
+    skillsDir,
+    rel => path.posix.basename(rel) === 'SKILL.md' || /(^|\/)references\/[^/]+\.md$/.test(rel),
+  )) {
     add(path.relative(root, full), true);
   }
 
@@ -275,7 +278,9 @@ function checkAgentsMdSize(root: string, problems: string[]): void {
   }
 }
 
-function parseFrontmatter(text: string): {ok: true; fields: Record<string, string>} | {ok: false; error: string} {
+function parseFrontmatter(
+  text: string,
+): {ok: true; fields: Record<string, string>; listKeys: Set<string>} | {ok: false; error: string} {
   const normalized = text.replace(/\r\n/g, '\n');
   if (!normalized.startsWith('---\n')) {
     return {ok: false, error: 'missing leading YAML frontmatter block (---)'};
@@ -288,6 +293,7 @@ function parseFrontmatter(text: string): {ok: true; fields: Record<string, strin
 
   const block = rest.slice(0, endMatch.index);
   const fields: Record<string, string> = {};
+  const listKeys = new Set<string>();
   let currentListKey: string | null = null;
 
   for (const rawLine of block.split('\n')) {
@@ -295,6 +301,7 @@ function parseFrontmatter(text: string): {ok: true; fields: Record<string, strin
     if (!trimmed || trimmed.startsWith('#')) continue;
 
     if (currentListKey && /^\s*-\s+/.test(rawLine)) {
+      listKeys.add(currentListKey);
       const item = rawLine.replace(/^\s*-\s+/, '').trim().replace(/^["']|["']$/g, '');
       if (item) {
         fields[currentListKey] = fields[currentListKey] ? `${fields[currentListKey]}, ${item}` : item;
@@ -321,7 +328,7 @@ function parseFrontmatter(text: string): {ok: true; fields: Record<string, strin
     fields[key] = val;
   }
 
-  return {ok: true, fields};
+  return {ok: true, fields, listKeys};
 }
 
 function collectHookCommands(node: unknown, out: string[]): void {
@@ -383,12 +390,50 @@ function checkAgentsConfig(root: string, problems: string[]): void {
         continue;
       }
 
+      if ('glob' in fields) {
+        problems.push(
+          `${rel}: frontmatter key "glob" is not supported. Fix: use "globs" (plural), not "glob", in YAML frontmatter.`,
+        );
+      }
+
       if (trigger === 'glob') {
-        const globs = (fields.globs || fields.glob || '').trim();
-        if (!globs) {
+        if (parsed.listKeys.has('globs')) {
           problems.push(
-            `${rel}: rule with trigger "glob" is missing globs. Fix: add non-empty globs (or glob) in YAML frontmatter.`,
+            `${rel}: frontmatter "globs" uses a YAML list. Fix: write globs as a single comma-separated string, e.g. globs: "**/durable_mvp/*.ts".`,
           );
+        }
+        const globsRaw = (fields.globs || '').trim();
+        if (!globsRaw) {
+          if (!('glob' in fields)) {
+            problems.push(
+              `${rel}: rule with trigger "glob" is missing globs. Fix: add non-empty globs in YAML frontmatter.`,
+            );
+          }
+        } else {
+          for (const rawSeg of globsRaw.split(',')) {
+            const seg = rawSeg.trim();
+            if (!seg) {
+              problems.push(
+                `${rel}: frontmatter globs contains an empty segment ("${globsRaw}"). Fix: remove trailing or duplicate commas in globs.`,
+              );
+              continue;
+            }
+            if (seg.includes('\\')) {
+              problems.push(
+                `${rel}: frontmatter glob "${seg}" contains a backslash. Fix: use forward slashes "/" in globs, e.g. "**/durable_mvp/*.ts".`,
+              );
+            }
+            if (/[{}]/.test(seg)) {
+              problems.push(
+                `${rel}: frontmatter glob "${seg}" uses brace expansion. Fix: expand brace patterns into comma-separated globs, e.g. "**/*.ts, **/*.tsx".`,
+              );
+            }
+            if (seg.includes('/') && !seg.startsWith('**/') && !seg.startsWith('/') && !/^[A-Za-z]:/.test(seg)) {
+              problems.push(
+                `${rel}: frontmatter glob "${seg}" is missing "**/". Fix: Antigravity matches globs against absolute paths; prefix workspace-relative paths with "**/", e.g. "**/durable_mvp/*.ts".`,
+              );
+            }
+          }
         }
       }
 

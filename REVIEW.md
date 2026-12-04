@@ -11,6 +11,7 @@
 - `scripts/harness-check.ts`
 - `scripts/generate-schema-doc.ts`
 - `scripts/hooks/`
+- `.agents/rules/`
 - `.agents/hooks.json`
 - `.github/workflows/`
 
