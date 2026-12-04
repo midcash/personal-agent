@@ -29,6 +29,39 @@ jobs:
       - name: Offline docs, typecheck and Durable MVP checks
         run: npm.cmd run check
 
+      - name: Warn on adjudicating baseline changes
+        if: (success() || failure()) && github.event_name == 'pull_request'
+        shell: pwsh
+        run: |
+          $baseSha = "${{ github.event.pull_request.base.sha }}"
+          git fetch --no-tags --depth=1 origin $baseSha
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $changed = git diff --name-only $baseSha HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $patterns = @(
+            '^REVIEW\.md$',
+            '^scripts/check\.ts$',
+            '^scripts/harness-check\.ts$',
+            '^scripts/generate-schema-doc\.ts$',
+            '^scripts/hooks/',
+            '^\.agents/rules/',
+            '^\.agents/hooks\.json$',
+            '^\.github/workflows/'
+          )
+          $hits = @($changed | Where-Object {
+            $file = $_ -replace '\\', '/'
+            $patterns | Where-Object { $file -match $_ }
+          })
+          if ($hits.Count -gt 0) {
+            $lines = @(
+              '## ⚠️ Adjudicating / Gate Files Modified'
+              ''
+              'This PR modifies repository review, harness, hook, or workflow baseline files. Reviewers MUST compare these changes against `origin/main` (`REVIEW.md`) rather than accepting weakened PR rules:'
+              ''
+            ) + ($hits | ForEach-Object { "- ``$_``" })
+            $lines | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          }
+
   durable-portable:
     strategy:
       fail-fast: false

@@ -1,6 +1,7 @@
 import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import {checkHarness, DESKTOP_ENTRY_FILES} from './harness-check.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 
@@ -94,25 +95,44 @@ function runNode(args: string[]): number {
   return result.status ?? 1;
 }
 
-function main(): number {
+function main(argv = process.argv.slice(2)): number {
+  const unknown = argv.filter(arg => arg !== '--fast');
+  if (unknown.length) {
+    console.error(`[check] Unknown argument(s): ${unknown.join(' ')}`);
+    return 1;
+  }
+  const fast = argv.includes('--fast');
+
   const docProblems = checkDocs();
   if (docProblems) {
     console.log(`[docs-check] ${docProblems} documentation/repository drift error(s)`);
     return 1;
   }
 
-  const tscBin = path.join(ROOT, 'node_modules/typescript/bin/tsc');
-  const testFiles = [
-    ...listTestFiles(path.join(ROOT, 'tests')),
-    ...listTestFiles(path.join(ROOT, 'verification/durable-mvp')),
-  ];
-  if (!testFiles.length) throw new Error('No test files discovered');
+  const harnessProblems = checkHarness();
+  if (harnessProblems) {
+    console.log(`[harness-check] ${harnessProblems} harness check error(s)`);
+    return 1;
+  }
 
+  const tscBin = path.join(ROOT, 'node_modules/typescript/bin/tsc');
   const steps: string[][] = [
-    [tscBin, '-p', 'tsconfig.json'],
-    [tscBin, '-p', 'durable_mvp/tsconfig.web.json'],
-    ['--test', ...testFiles],
+    ...DESKTOP_ENTRY_FILES.map(file => ['--check', file]),
+    [tscBin, '-p', 'tsconfig.json', '--noEmit'],
+    fast
+      ? [tscBin, '-p', 'durable_mvp/tsconfig.web.json', '--noEmit']
+      : [tscBin, '-p', 'durable_mvp/tsconfig.web.json'],
   ];
+
+  if (!fast) {
+    const testFiles = [
+      ...listTestFiles(path.join(ROOT, 'tests')),
+      ...listTestFiles(path.join(ROOT, 'verification/durable-mvp')),
+    ];
+    if (!testFiles.length) throw new Error('No test files discovered');
+    steps.push(['--test', ...testFiles]);
+  }
+
   for (const args of steps) {
     const status = runNode(args);
     if (status !== 0) return status;
