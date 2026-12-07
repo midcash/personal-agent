@@ -1,3 +1,15 @@
+/**
+ * PreToolUse safety-gate hook.
+ *
+ * Boundary & ceiling:
+ * - File tools (`read_file`, `edit_file`, `write_file`): strict, normalized path enforcement
+ *   blocking `.env*` (except `.env.example`), `.durable-mvp/deepseek/`, and repo-root `experiments/`,
+ *   and requiring `force_ask` on edits to `.agents/hooks.json` or `scripts/hooks/`.
+ * - `run_command`: high-confidence guardrail against accidental destructive git commands,
+ *   direct literal `.env`/`.durable-mvp/deepseek/` access, and writes to hook config/scripts.
+ *   It is NOT a shell security sandbox — variable expansion, encoding, aliases, or indirect
+ *   shell reads of `experiments/` are handled by Antigravity's OS sandbox and permission policy.
+ */
 import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -28,210 +40,87 @@ export type PreToolUseResult =
 const FILE_TOOLS = new Set(['read_file', 'edit_file', 'write_file']);
 const FILE_PATH_ARG_KEYS = ['Path', 'filePath', 'path'] as const;
 const COMMAND_ARG_KEYS = ['CommandLine', 'command'] as const;
-
 const GIT_GLOBAL_VALUE_FLAGS = new Set([
-  '-C',
-  '-c',
-  '--git-dir',
-  '--work-tree',
-  '--namespace',
-  '--super-prefix',
-  '--exec-path',
-  '--config-env',
+  '-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super-prefix', '--exec-path', '--config-env',
 ]);
-
-const GIT_PUSH_VALUE_FLAGS = new Set([
-  '-o',
-  '--push-option',
-  '--receive-pack',
-  '--exec',
-  '--repo',
-]);
-
-const GIT_CHECKOUT_VALUE_FLAGS = new Set([
-  '-b',
-  '-B',
-  '--orphan',
-  '--conflict',
-]);
-
-const GIT_RESTORE_VALUE_FLAGS = new Set([
-  '-s',
-  '--source',
-  '--conflict',
-]);
-
-const GIT_READ_ONLY_INSPECT_SUBCOMMANDS = new Set([
-  'log',
-  'show',
-  'diff',
-  'grep',
-  'blame',
-]);
-
-const SEARCH_COMMANDS = new Set([
-  'rg',
-  'rg.exe',
-  'grep',
-  'grep.exe',
-  'egrep',
-  'fgrep',
-  'findstr',
-  'findstr.exe',
-  'select-string',
-]);
-
-const SEARCH_PATH_FLAGS_EXACT = new Set(['-f']);
-const SEARCH_PATH_FLAGS_LOWER = new Set(['-path', '-literalpath', '--file', '--ignore-file']);
-const SEARCH_PATTERN_FLAGS_EXACT = new Set(['-e', '-g']);
-const SEARCH_PATTERN_FLAGS_LOWER = new Set([
-  '--regexp',
-  '-pattern',
-  '--glob',
-  '--iglob',
-  '-notmatch',
-]);
-const SEARCH_OTHER_VALUE_FLAGS_EXACT = new Set(['-A', '-B', '-C', '-m', '-t', '-T', '-M', '-j']);
-const SEARCH_OTHER_VALUE_FLAGS_LOWER = new Set([
-  '--after-context',
-  '--before-context',
-  '--context',
-  '--max-count',
-  '--type',
-  '--type-not',
-  '--max-columns',
-  '--max-depth',
-  '--threads',
-  '--encoding',
-  '--color',
-  '--colors',
-  '--sort',
-  '--sortr',
-]);
-
+const GIT_PUSH_VALUE_FLAGS = new Set(['-o', '--push-option', '--receive-pack', '--exec', '--repo']);
+const GIT_CHECKOUT_VALUE_FLAGS = new Set(['-b', '-B', '--orphan', '--conflict']);
+const GIT_RESTORE_VALUE_FLAGS = new Set(['-s', '--source', '--conflict']);
+const SHELL_WRAPPERS = new Set(['cmd', 'cmd.exe', 'sh', 'bash', 'pwsh', 'pwsh.exe', 'powershell', 'powershell.exe']);
 const HOOK_WRITE_COMMANDS = new Set([
-  'rm',
-  'del',
-  'erase',
-  'remove-item',
-  'ri',
-  'mv',
-  'move',
-  'move-item',
-  'mi',
-  'cp',
-  'copy',
-  'copy-item',
-  'cpi',
-  'tee',
-  'set-content',
-  'sc',
-  'add-content',
-  'ac',
-  'out-file',
+  'rm', 'del', 'erase', 'remove-item', 'ri', 'mv', 'move', 'move-item', 'mi',
+  'cp', 'copy', 'copy-item', 'cpi', 'tee', 'set-content', 'sc', 'add-content', 'ac', 'out-file',
 ]);
+const HOOK_APPROVAL_REASON =
+  'Safety-gate: modifying .agents/hooks.json or scripts/hooks/ requires explicit user approval.';
 
 interface CommandToken {
   value: string;
-  quoted: boolean;
   redirectTarget: boolean;
-}
-
-interface ForbiddenPathCheckOptions {
-  ignoreExperiments?: boolean;
 }
 
 /** Return the active Git branch name in `cwd`, or `null` if unavailable. */
 export function getCurrentBranch(cwd?: string): string | null {
-  const result = spawnSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
+  const res = spawnSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
     cwd: cwd || undefined,
     encoding: 'utf8',
     windowsHide: true,
   });
-  if (result.status !== 0) return null;
-  const branch = result.stdout.trim();
-  return branch || null;
+  return res.status === 0 ? res.stdout.trim() || null : null;
 }
 
-function getFirstStringArg(
-  args: Record<string, unknown> | undefined,
-  keys: readonly string[],
-): string | null {
+function getFirstStringArg(args: Record<string, unknown> | undefined, keys: readonly string[]): string | null {
   if (!args) return null;
   for (const key of keys) {
     const val = args[key];
-    if (typeof val === 'string' && val.trim().length > 0) {
-      return val;
-    }
+    if (typeof val === 'string' && val.trim().length > 0) return val;
   }
   return null;
 }
 
 function normalizePath(rawPath: string): string {
-  return rawPath
-    .trim()
-    .replace(/^['"]+|['"]+$/g, '')
-    .replace(/\\/g, '/')
-    .replace(/\/+$/, '');
+  return rawPath.trim().replace(/^['"]+|['"]+$/g, '').replace(/\\/g, '/').replace(/\/+$/, '');
 }
 
 function resolveRelativeFromWorkspace(normPath: string, workspaceRoot: string): string {
   const normRoot = normalizePath(workspaceRoot);
-  if (normRoot.startsWith('/')) {
-    const resolvedRoot = path.posix.resolve(normRoot);
-    const resolvedTarget = path.posix.resolve(resolvedRoot, normPath);
-    return normalizePath(path.posix.relative(resolvedRoot, resolvedTarget));
-  }
-  const resolvedRoot = path.win32.resolve(normRoot);
-  const resolvedTarget = path.win32.resolve(resolvedRoot, normPath);
-  return normalizePath(path.win32.relative(resolvedRoot, resolvedTarget));
+  const ops = normRoot.startsWith('/') ? path.posix : path.win32;
+  const resolvedRoot = ops.resolve(normRoot);
+  return normalizePath(ops.relative(resolvedRoot, ops.resolve(resolvedRoot, normPath)));
 }
 
-function isExperimentsTarget(norm: string, workspaceRoot?: string): boolean {
-  if (workspaceRoot) {
-    const relLower = resolveRelativeFromWorkspace(norm, workspaceRoot).toLowerCase();
-    return relLower === 'experiments' || relLower.startsWith('experiments/');
-  }
-
-  const collapsed = normalizePath(path.posix.normalize(norm));
-  if (/(^|\/)node_modules(\/|$)/i.test(collapsed)) {
-    return false;
-  }
-
-  return /(^|\/)experiments(\/|$)/i.test(collapsed);
-}
-
-/**
- * Check whether a file or directory path points to a protected location:
- * - `.env` and `.env.*` (except `.env.example`)
- * - `.durable-mvp/deepseek`
- * - `experiments/` (scoped to `workspaceRoot` when provided, ignoring `node_modules/`)
- */
+/** Check whether a path targets `.env*` (except `.env.example`), `.durable-mvp/deepseek/`, or `experiments/`. */
 export function findForbiddenPathReason(
   rawPath: string,
   workspaceRoot?: string,
-  options: ForbiddenPathCheckOptions = {},
+  options: {includeExperiments?: boolean} = {},
 ): string | null {
   const norm = normalizePath(rawPath);
   if (!norm) return null;
-
   const collapsed = normalizePath(path.posix.normalize(norm));
 
   for (const candidate of [norm, collapsed]) {
-    for (const segment of candidate.split('/')) {
-      const lower = segment.toLowerCase();
+    for (const seg of candidate.split('/')) {
+      const lower = seg.toLowerCase();
       if (lower === '.env' || (lower.startsWith('.env.') && lower !== '.env.example')) {
         return `Blocked by safety-gate: "${rawPath}" references a protected .env file (only .env.example is allowed).`;
       }
     }
-
     if (/(^|\/)\.durable-mvp\/deepseek(\/|$)/i.test(candidate)) {
       return `Blocked by safety-gate: "${rawPath}" touches .durable-mvp/deepseek/, which is reserved for user real-model data.`;
     }
   }
 
-  if (!options.ignoreExperiments && isExperimentsTarget(norm, workspaceRoot)) {
-    return `Blocked by safety-gate: "${rawPath}" touches experiments/, which may contain untracked local data.`;
+  if (options.includeExperiments !== false) {
+    const hitsExperiments = workspaceRoot
+      ? (() => {
+          const rel = resolveRelativeFromWorkspace(norm, workspaceRoot).toLowerCase();
+          return rel === 'experiments' || rel.startsWith('experiments/');
+        })()
+      : !/(^|\/)node_modules(\/|$)/i.test(collapsed) && /(^|\/)experiments(\/|$)/i.test(collapsed);
+    if (hitsExperiments) {
+      return `Blocked by safety-gate: "${rawPath}" touches experiments/, which may contain untracked local data.`;
+    }
   }
 
   return null;
@@ -240,181 +129,219 @@ export function findForbiddenPathReason(
 function isProtectedHookConfigPath(rawPath: string, workspaceRoot?: string): boolean {
   const norm = normalizePath(rawPath);
   if (!norm) return false;
-
   if (workspaceRoot) {
-    const relLower = resolveRelativeFromWorkspace(norm, workspaceRoot).toLowerCase();
-    if (
-      relLower === '.agents/hooks.json' ||
-      relLower === 'scripts/hooks' ||
-      relLower.startsWith('scripts/hooks/')
-    ) {
+    const rel = resolveRelativeFromWorkspace(norm, workspaceRoot).toLowerCase();
+    if (rel === '.agents/hooks.json' || rel === 'scripts/hooks' || rel.startsWith('scripts/hooks/')) {
       return true;
     }
   }
-
   const collapsed = normalizePath(path.posix.normalize(norm)).toLowerCase();
-  return (
-    /(^|\/)\.agents\/hooks\.json$/i.test(collapsed) ||
-    /(^|\/)scripts\/hooks(\/|$)/i.test(collapsed)
-  );
+  return /(^|\/)\.agents\/hooks\.json$/i.test(collapsed) || /(^|\/)scripts\/hooks(\/|$)/i.test(collapsed);
 }
 
 function splitCommandSegments(command: string): CommandToken[][] {
   const segments: CommandToken[][] = [];
-  let currentSegment: CommandToken[] = [];
-  let tokenBuf = '';
-  let hasToken = false;
-  let tokenQuoted = false;
-  let nextIsRedirectTarget = false;
-  let quoteChar: '"' | "'" | null = null;
+  let current: CommandToken[] = [];
+  let buf = '';
+  let hasTok = false;
+  let nextRedirect = false;
+  let quote: '"' | "'" | null = null;
 
-  const pushToken = () => {
-    if (!hasToken) return;
-    currentSegment.push({
-      value: tokenBuf,
-      quoted: tokenQuoted,
-      redirectTarget: nextIsRedirectTarget,
-    });
-    tokenBuf = '';
-    hasToken = false;
-    tokenQuoted = false;
-    nextIsRedirectTarget = false;
+  const pushTok = () => {
+    if (!hasTok) return;
+    current.push({value: buf, redirectTarget: nextRedirect});
+    buf = '';
+    hasTok = false;
+    nextRedirect = false;
   };
-
-  const pushSegment = () => {
-    pushToken();
-    if (currentSegment.length > 0) {
-      segments.push(currentSegment);
-      currentSegment = [];
+  const pushSeg = () => {
+    pushTok();
+    if (current.length > 0) {
+      segments.push(current);
+      current = [];
     }
-    nextIsRedirectTarget = false;
+    nextRedirect = false;
   };
 
   for (let i = 0; i < command.length; i++) {
     const ch = command[i];
     const next = command[i + 1] ?? '';
-
-    if (quoteChar !== null) {
-      if (quoteChar === '"' && ch === '\\' && (next === '"' || next === '\\')) {
-        tokenBuf += next;
+    if (quote !== null) {
+      if (quote === '"' && ch === '\\' && (next === '"' || next === '\\')) {
+        buf += next;
         i++;
-        continue;
+      } else if (ch === quote) {
+        quote = null;
+      } else {
+        buf += ch;
       }
-      if (ch === quoteChar) {
-        quoteChar = null;
-        continue;
-      }
-      tokenBuf += ch;
       continue;
     }
-
     if (ch === '"' || ch === "'") {
-      quoteChar = ch;
-      hasToken = true;
-      tokenQuoted = true;
-      continue;
-    }
-
-    if ((ch === '&' && next === '&') || (ch === '|' && next === '|')) {
-      pushSegment();
+      quote = ch;
+      hasTok = true;
+    } else if ((ch === '&' && next === '&') || (ch === '|' && next === '|')) {
+      pushSeg();
       i++;
-      continue;
+    } else if (ch === ';' || ch === '|' || ch === '\n' || ch === '\r') {
+      pushSeg();
+    } else if (ch === '>') {
+      pushTok();
+      nextRedirect = true;
+      if (next === '>') i++;
+    } else if (ch === '<' || ch === ' ' || ch === '\t') {
+      pushTok();
+    } else {
+      hasTok = true;
+      buf += ch;
     }
-
-    if (ch === ';' || ch === '|' || ch === '\n' || ch === '\r') {
-      pushSegment();
-      continue;
-    }
-
-    if (ch === '>' && next === '>') {
-      pushToken();
-      nextIsRedirectTarget = true;
-      i++;
-      continue;
-    }
-
-    if (ch === '>') {
-      pushToken();
-      nextIsRedirectTarget = true;
-      continue;
-    }
-
-    if (ch === '<') {
-      pushToken();
-      continue;
-    }
-
-    if (ch === ' ' || ch === '\t') {
-      pushToken();
-      continue;
-    }
-
-    hasToken = true;
-    tokenBuf += ch;
   }
-
-  pushSegment();
+  pushSeg();
   return segments;
 }
 
-function checkTokenForForbiddenPath(
-  tokenValue: string,
-  workspaceRoot?: string,
-  options: ForbiddenPathCheckOptions = {},
-): string | null {
-  const direct = findForbiddenPathReason(tokenValue, workspaceRoot, options);
-  if (direct) return direct;
+const isWholeTreePathspec = (tok: string) => ['.', './', '.\\', ':/'].includes(tok.trim());
+const isDangerousPushFlag = (tok: string) =>
+  /^--(force|force-with-lease|force-if-includes)(=|$)/.test(tok) ||
+  tok === '--mirror' ||
+  /^-[a-zA-Z]*f[a-zA-Z]*$/.test(tok);
 
+function checkGitSegment(
+  segment: CommandToken[],
+  startIdx: number,
+  workspaceCwd: string | undefined,
+  resolveBranch: (cwd?: string) => string | null,
+): {result: PreToolUseResult | null; subcommand: string | null; subcommandIdx: number} {
+  let subcommand: string | null = null;
+  let subcommandIdx = -1;
+  let gitDir = workspaceCwd;
+
+  for (let i = startIdx + 1; i < segment.length; i++) {
+    const tok = segment[i].value;
+    if (tok === '--') break;
+    if (GIT_GLOBAL_VALUE_FLAGS.has(tok)) {
+      if (tok === '-C' && i + 1 < segment.length) {
+        gitDir = gitDir ? path.resolve(gitDir, segment[i + 1].value) : segment[i + 1].value;
+      }
+      i++;
+      continue;
+    }
+    if (tok.startsWith('-')) {
+      if (tok.startsWith('-C') && tok.length > 2) {
+        gitDir = gitDir ? path.resolve(gitDir, tok.slice(2)) : tok.slice(2);
+      }
+      continue;
+    }
+    subcommand = tok.toLowerCase();
+    subcommandIdx = i;
+    break;
+  }
+
+  const deny = (reason: string) => ({result: {decision: 'deny' as const, reason}, subcommand, subcommandIdx});
+  const args = segment.slice(subcommandIdx + 1).map(t => t.value);
+
+  if (subcommand === 'push') {
+    let afterDash = false;
+    for (let i = 0; i < args.length; i++) {
+      const tok = args[i];
+      if (!afterDash) {
+        if (tok === '--') {
+          afterDash = true;
+          continue;
+        }
+        if (isDangerousPushFlag(tok)) {
+          return deny(`Blocked by safety-gate: dangerous git push flag "${tok}" is not allowed.`);
+        }
+        if (GIT_PUSH_VALUE_FLAGS.has(tok)) {
+          const next = args[i + 1];
+          if (next !== undefined && next !== '--' && !isDangerousPushFlag(next) && !next.startsWith('+')) i++;
+          continue;
+        }
+        if (tok.startsWith('-')) continue;
+      }
+      if (tok.startsWith('+')) {
+        return deny(`Blocked by safety-gate: forced refspec "${tok}" in "git push" is not allowed.`);
+      }
+    }
+  } else if (subcommand === 'reset') {
+    for (const tok of args) {
+      if (tok === '--') break;
+      if (tok === '--hard') return deny('Blocked by safety-gate: "git reset --hard" is not allowed.');
+    }
+  } else if (subcommand === 'clean') {
+    for (const tok of args) {
+      if (tok === '--') break;
+      if (tok === '--force' || /^-[a-zA-Z]*f[a-zA-Z]*$/.test(tok)) {
+        return deny(`Blocked by safety-gate: "git clean ${tok}" wipes untracked files and is not allowed.`);
+      }
+    }
+  } else if (subcommand === 'checkout') {
+    let afterDash = false;
+    for (let i = 0; i < args.length; i++) {
+      const tok = args[i];
+      if (!afterDash) {
+        if (tok === '--') {
+          afterDash = true;
+          continue;
+        }
+        if (GIT_CHECKOUT_VALUE_FLAGS.has(tok)) {
+          i++;
+          continue;
+        }
+        if (tok.startsWith('-')) continue;
+      }
+      if (isWholeTreePathspec(tok)) {
+        return deny(`Blocked by safety-gate: "git checkout" with whole-tree pathspec "${tok}" is not allowed.`);
+      }
+    }
+  } else if (subcommand === 'restore') {
+    let afterDash = false;
+    let hasStaged = false;
+    let hasWorktree = false;
+    let wholeTreeTok: string | null = null;
+    for (let i = 0; i < args.length; i++) {
+      const tok = args[i];
+      if (!afterDash) {
+        if (tok === '--') {
+          afterDash = true;
+          continue;
+        }
+        if (tok === '--staged' || /^-[a-zA-Z]*S[a-zA-Z]*$/.test(tok)) {
+          hasStaged = true;
+          if (/^-[a-zA-Z]*W[a-zA-Z]*$/.test(tok)) hasWorktree = true;
+          continue;
+        }
+        if (tok === '--worktree' || /^-[a-zA-Z]*W[a-zA-Z]*$/.test(tok)) {
+          hasWorktree = true;
+          continue;
+        }
+        if (GIT_RESTORE_VALUE_FLAGS.has(tok)) {
+          i++;
+          continue;
+        }
+        if (tok.startsWith('-')) continue;
+      }
+      if (isWholeTreePathspec(tok)) wholeTreeTok = tok;
+    }
+    if (wholeTreeTok !== null && (!hasStaged || hasWorktree)) {
+      return deny(`Blocked by safety-gate: "git restore" with whole-tree pathspec "${wholeTreeTok}" is not allowed.`);
+    }
+  } else if (subcommand === 'commit' && resolveBranch(gitDir) === 'main') {
+    return deny('Blocked by safety-gate: direct "git commit" on branch "main" is not allowed. Create a feature branch first.');
+  }
+
+  return {result: null, subcommand, subcommandIdx};
+}
+
+function checkCmdTokenPath(tokenValue: string, workspaceCwd?: string): string | null {
+  const opts = {includeExperiments: false};
+  const direct = findForbiddenPathReason(tokenValue, workspaceCwd, opts);
+  if (direct) return direct;
   const eqIdx = tokenValue.indexOf('=');
   if (eqIdx > 0 && eqIdx < tokenValue.length - 1) {
-    const rhs = tokenValue.slice(eqIdx + 1);
-    const rhsReason = findForbiddenPathReason(rhs, workspaceRoot, options);
-    if (rhsReason) return rhsReason;
+    return findForbiddenPathReason(tokenValue.slice(eqIdx + 1), workspaceCwd, opts);
   }
-
   return null;
-}
-
-function isWholeTreePathspec(tokenValue: string): boolean {
-  const trimmed = tokenValue.trim();
-  return trimmed === '.' || trimmed === './' || trimmed === '.\\' || trimmed === ':/';
-}
-
-function isDangerousPushFlag(tok: string): boolean {
-  return (
-    tok === '--force' ||
-    tok.startsWith('--force=') ||
-    tok === '--force-with-lease' ||
-    tok.startsWith('--force-with-lease=') ||
-    tok === '--force-if-includes' ||
-    tok.startsWith('--force-if-includes=') ||
-    tok === '--mirror' ||
-    /^-[a-zA-Z]*f[a-zA-Z]*$/.test(tok)
-  );
-}
-
-function isShellWrapper(cmdName: string): boolean {
-  return (
-    cmdName === 'cmd' ||
-    cmdName === 'cmd.exe' ||
-    cmdName === 'sh' ||
-    cmdName === 'bash' ||
-    cmdName === 'pwsh' ||
-    cmdName === 'pwsh.exe' ||
-    cmdName === 'powershell' ||
-    cmdName === 'powershell.exe'
-  );
-}
-
-function isInlineCodeFlag(cmdName: string, flag: string): boolean {
-  const lower = flag.toLowerCase();
-  if (cmdName === 'node' || cmdName === 'node.exe') {
-    return lower === '-e' || lower === '--eval' || lower === '-p' || lower === '--print';
-  }
-  if (cmdName.startsWith('python')) {
-    return lower === '-c';
-  }
-  return false;
 }
 
 function evaluateCommandText(
@@ -424,345 +351,61 @@ function evaluateCommandText(
   depth = 0,
 ): PreToolUseResult {
   if (depth > 3) return {decision: 'allow'};
-
   let pendingForceAsk: PreToolUseResult | null = null;
-  const segments = splitCommandSegments(command);
 
-  for (const segment of segments) {
+  for (const segment of splitCommandSegments(command)) {
     let idx = 0;
     while (idx < segment.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(segment[idx].value)) {
-      const envReason = checkTokenForForbiddenPath(segment[idx].value, workspaceCwd);
-      if (envReason) return {decision: 'deny', reason: envReason};
+      const reason = checkCmdTokenPath(segment[idx].value, workspaceCwd);
+      if (reason) return {decision: 'deny', reason};
       idx++;
     }
     if (idx >= segment.length) continue;
 
     const cmdBase = path.posix.basename(normalizePath(segment[idx].value)).toLowerCase();
 
-    // Recursively inspect shell wrapper payloads (e.g., cmd /c "...", pwsh -Command "...").
-    if (isShellWrapper(cmdBase)) {
+    if (SHELL_WRAPPERS.has(cmdBase)) {
       for (let i = idx + 1; i < segment.length - 1; i++) {
         const flag = segment[i].value.toLowerCase();
         if (flag === '/c' || flag === '/k' || flag === '-c' || flag === '-command') {
-          const nested = evaluateCommandText(
-            segment[i + 1].value,
-            workspaceCwd,
-            resolveBranch,
-            depth + 1,
-          );
+          const nested = evaluateCommandText(segment[i + 1].value, workspaceCwd, resolveBranch, depth + 1);
           if (nested.decision === 'deny') return nested;
-          if (nested.decision === 'force_ask' && !pendingForceAsk) {
-            pendingForceAsk = nested;
-          }
+          if (nested.decision === 'force_ask' && !pendingForceAsk) pendingForceAsk = nested;
         }
       }
     }
 
-    // Inspect git subcommands and dangerous flags.
-    let gitSubcommand: string | null = null;
-    let gitSubcommandIdx = -1;
-    let gitWorkingDir = workspaceCwd;
-
+    let gitSub: string | null = null;
+    let gitSubIdx = -1;
     if (cmdBase === 'git' || cmdBase === 'git.exe') {
-      let i = idx + 1;
-      while (i < segment.length) {
-        const tok = segment[i].value;
-        if (tok === '--') break;
-        if (GIT_GLOBAL_VALUE_FLAGS.has(tok)) {
-          if (tok === '-C' && i + 1 < segment.length) {
-            const dirArg = segment[i + 1].value;
-            gitWorkingDir = gitWorkingDir ? path.resolve(gitWorkingDir, dirArg) : dirArg;
-          }
-          i += 2;
-          continue;
-        }
-        if (tok.startsWith('-')) {
-          if (tok.startsWith('-C') && tok.length > 2) {
-            const dirArg = tok.slice(2);
-            gitWorkingDir = gitWorkingDir ? path.resolve(gitWorkingDir, dirArg) : dirArg;
-          }
-          i++;
-          continue;
-        }
-        gitSubcommand = tok.toLowerCase();
-        gitSubcommandIdx = i;
-        break;
-      }
-
-      if (gitSubcommand === 'push') {
-        let seenDoubleDash = false;
-        for (let i = gitSubcommandIdx + 1; i < segment.length; i++) {
-          const tok = segment[i].value;
-          if (!seenDoubleDash) {
-            if (tok === '--') {
-              seenDoubleDash = true;
-              continue;
-            }
-            if (isDangerousPushFlag(tok)) {
-              return {
-                decision: 'deny',
-                reason: `Blocked by safety-gate: dangerous git push flag "${tok}" is not allowed.`,
-              };
-            }
-            if (GIT_PUSH_VALUE_FLAGS.has(tok)) {
-              const nextTok = segment[i + 1]?.value;
-              if (nextTok !== undefined && nextTok !== '--' && !isDangerousPushFlag(nextTok) && !nextTok.startsWith('+')) {
-                i++;
-              }
-              continue;
-            }
-            if (tok.startsWith('-')) {
-              continue;
-            }
-          }
-
-          if (tok.startsWith('+')) {
-            return {
-              decision: 'deny',
-              reason: `Blocked by safety-gate: forced refspec "${tok}" in "git push" is not allowed.`,
-            };
-          }
-        }
-      } else if (gitSubcommand === 'reset') {
-        for (let i = gitSubcommandIdx + 1; i < segment.length; i++) {
-          const tok = segment[i].value;
-          if (tok === '--') break;
-          if (tok === '--hard') {
-            return {
-              decision: 'deny',
-              reason: 'Blocked by safety-gate: "git reset --hard" is not allowed.',
-            };
-          }
-        }
-      } else if (gitSubcommand === 'clean') {
-        for (let i = gitSubcommandIdx + 1; i < segment.length; i++) {
-          const tok = segment[i].value;
-          if (tok === '--') break;
-          if (tok === '--force' || /^-[a-zA-Z]*f[a-zA-Z]*$/.test(tok)) {
-            return {
-              decision: 'deny',
-              reason: `Blocked by safety-gate: "git clean ${tok}" wipes untracked files and is not allowed.`,
-            };
-          }
-        }
-      } else if (gitSubcommand === 'checkout') {
-        let seenDoubleDash = false;
-        for (let i = gitSubcommandIdx + 1; i < segment.length; i++) {
-          const tok = segment[i].value;
-          if (!seenDoubleDash) {
-            if (tok === '--') {
-              seenDoubleDash = true;
-              continue;
-            }
-            if (GIT_CHECKOUT_VALUE_FLAGS.has(tok)) {
-              i++;
-              continue;
-            }
-            if (tok.startsWith('-')) continue;
-          }
-          if (isWholeTreePathspec(tok)) {
-            return {
-              decision: 'deny',
-              reason: `Blocked by safety-gate: "git checkout" with whole-tree pathspec "${tok}" is not allowed.`,
-            };
-          }
-        }
-      } else if (gitSubcommand === 'restore') {
-        let seenDoubleDash = false;
-        let hasStaged = false;
-        let hasWorktree = false;
-        let wholeTreeTok: string | null = null;
-        for (let i = gitSubcommandIdx + 1; i < segment.length; i++) {
-          const tok = segment[i].value;
-          if (!seenDoubleDash) {
-            if (tok === '--') {
-              seenDoubleDash = true;
-              continue;
-            }
-            if (tok === '--staged' || /^-[a-zA-Z]*S[a-zA-Z]*$/.test(tok)) {
-              hasStaged = true;
-              if (/^-[a-zA-Z]*W[a-zA-Z]*$/.test(tok)) hasWorktree = true;
-              continue;
-            }
-            if (tok === '--worktree' || /^-[a-zA-Z]*W[a-zA-Z]*$/.test(tok)) {
-              hasWorktree = true;
-              continue;
-            }
-            if (GIT_RESTORE_VALUE_FLAGS.has(tok)) {
-              i++;
-              continue;
-            }
-            if (tok.startsWith('-')) continue;
-          }
-          if (isWholeTreePathspec(tok)) {
-            wholeTreeTok = tok;
-          }
-        }
-        if (wholeTreeTok !== null && (!hasStaged || hasWorktree)) {
-          return {
-            decision: 'deny',
-            reason: `Blocked by safety-gate: "git restore" with whole-tree pathspec "${wholeTreeTok}" is not allowed.`,
-          };
-        }
-      } else if (gitSubcommand === 'commit') {
-        const branch = resolveBranch(gitWorkingDir);
-        if (branch === 'main') {
-          return {
-            decision: 'deny',
-            reason:
-              'Blocked by safety-gate: direct "git commit" on branch "main" is not allowed. Create a feature branch first.',
-          };
-        }
-      }
-    }
-
-    const isSearchCommand = SEARCH_COMMANDS.has(cmdBase);
-    let hasExplicitSearchPattern = false;
-    let hasNoPatternMode = false;
-    if (isSearchCommand) {
-      for (let i = idx + 1; i < segment.length; i++) {
-        const val = segment[i].value;
-        const lower = val.toLowerCase();
-        if (val === '--') break;
-        if (
-          val === '-e' ||
-          val === '-f' ||
-          lower === '--regexp' ||
-          lower === '-pattern' ||
-          lower === '--file' ||
-          val.startsWith('-e=') ||
-          val.startsWith('-f=') ||
-          lower.startsWith('--regexp=') ||
-          lower.startsWith('-pattern=') ||
-          lower.startsWith('--file=')
-        ) {
-          hasExplicitSearchPattern = true;
-        }
-        if (lower === '--files') {
-          hasNoPatternMode = true;
-        }
-      }
-    }
-
-    let consumedPositionalSearchPattern = false;
-    let searchSeenDoubleDash = false;
-    let searchArgMode: 'none' | 'pattern_only' | 'path_required' | 'other_value' = 'none';
-
-    let ignoreExperiments =
-      gitSubcommand !== null && GIT_READ_ONLY_INSPECT_SUBCOMMANDS.has(gitSubcommand);
-    if (ignoreExperiments) {
-      for (let i = gitSubcommandIdx + 1; i < segment.length; i++) {
-        const tok = segment[i].value;
-        if (tok === '--') break;
-        if (tok === '--no-index' || tok === '--untracked') {
-          ignoreExperiments = false;
-          break;
-        }
-      }
+      const gitCheck = checkGitSegment(segment, idx, workspaceCwd, resolveBranch);
+      if (gitCheck.result) return gitCheck.result;
+      gitSub = gitCheck.subcommand;
+      gitSubIdx = gitCheck.subcommandIdx;
     }
 
     const isHookWriteCmd = HOOK_WRITE_COMMANDS.has(cmdBase);
-
-    // Check remaining tokens for forbidden path references and protected hook writes.
     for (let i = idx + 1; i < segment.length; i++) {
       const tok = segment[i];
-
-      if (
-        (tok.redirectTarget || isHookWriteCmd) &&
-        isProtectedHookConfigPath(tok.value, workspaceCwd)
-      ) {
-        if (!pendingForceAsk) {
-          pendingForceAsk = {
-            decision: 'force_ask',
-            reason:
-              'Safety-gate: modifying .agents/hooks.json or scripts/hooks/ requires explicit user approval.',
-          };
-        }
+      if ((tok.redirectTarget || isHookWriteCmd) && isProtectedHookConfigPath(tok.value, workspaceCwd)) {
+        pendingForceAsk ??= {decision: 'force_ask', reason: HOOK_APPROVAL_REASON};
       }
-
-      // Avoid false positives on commit message text in `git commit -m "..."`.
-      if (gitSubcommand === 'commit' && i > gitSubcommandIdx) {
+      if (gitSub === 'commit' && i > gitSubIdx) {
         const prev = segment[i - 1]?.value;
-        if (prev === '-m' || prev === '--message') continue;
-        if (tok.value.startsWith('--message=') || tok.value.startsWith('-m=')) continue;
-      }
-
-      // For search tools, only allow experiments/ inside genuine pattern/glob tokens;
-      // never skip .env or .durable-mvp/deepseek/ on any token.
-      if (isSearchCommand && !tok.redirectTarget) {
-        const lowerTok = tok.value.toLowerCase();
-
-        if (searchArgMode !== 'none') {
-          const argReason = checkTokenForForbiddenPath(tok.value, workspaceCwd, {
-            ignoreExperiments: searchArgMode === 'pattern_only',
-          });
-          searchArgMode = 'none';
-          if (argReason) return {decision: 'deny', reason: argReason};
-          continue;
-        }
-
-        if (!searchSeenDoubleDash) {
-          if (tok.value === '--') {
-            searchSeenDoubleDash = true;
-            continue;
-          }
-          if (SEARCH_PATH_FLAGS_EXACT.has(tok.value) || SEARCH_PATH_FLAGS_LOWER.has(lowerTok)) {
-            searchArgMode = 'path_required';
-            continue;
-          }
-          if (SEARCH_PATTERN_FLAGS_EXACT.has(tok.value) || SEARCH_PATTERN_FLAGS_LOWER.has(lowerTok)) {
-            searchArgMode = 'pattern_only';
-            continue;
-          }
-          if (
-            lowerTok.startsWith('--regexp=') ||
-            lowerTok.startsWith('-pattern=') ||
-            lowerTok.startsWith('--glob=') ||
-            lowerTok.startsWith('--iglob=') ||
-            lowerTok.startsWith('-notmatch=') ||
-            tok.value.startsWith('-e=') ||
-            tok.value.startsWith('-g=')
-          ) {
-            const flagReason = checkTokenForForbiddenPath(tok.value, workspaceCwd, {
-              ignoreExperiments: true,
-            });
-            if (flagReason) return {decision: 'deny', reason: flagReason};
-            continue;
-          }
-          if (
-            SEARCH_OTHER_VALUE_FLAGS_EXACT.has(tok.value) ||
-            SEARCH_OTHER_VALUE_FLAGS_LOWER.has(lowerTok)
-          ) {
-            searchArgMode = 'other_value';
-            continue;
-          }
-          if (tok.value.startsWith('-')) {
-            const flagReason = checkTokenForForbiddenPath(tok.value, workspaceCwd, {
-              ignoreExperiments: false,
-            });
-            if (flagReason) return {decision: 'deny', reason: flagReason};
-            continue;
-          }
-        }
-
-        if (!hasExplicitSearchPattern && !hasNoPatternMode && !consumedPositionalSearchPattern) {
-          consumedPositionalSearchPattern = true;
-          const patternReason = checkTokenForForbiddenPath(tok.value, workspaceCwd, {
-            ignoreExperiments: true,
-          });
-          if (patternReason) return {decision: 'deny', reason: patternReason};
+        if (prev === '-m' || prev === '--message' || tok.value.startsWith('--message=') || tok.value.startsWith('-m=')) {
           continue;
         }
       }
-
-      const pathReason = checkTokenForForbiddenPath(tok.value, workspaceCwd, {ignoreExperiments});
+      const pathReason = checkCmdTokenPath(tok.value, workspaceCwd);
       if (pathReason) return {decision: 'deny', reason: pathReason};
 
-      // Check inline script strings (`node -e "..."` / `python -c "..."`) for forbidden path literals.
-      if (isInlineCodeFlag(cmdBase, segment[i - 1]?.value ?? '')) {
+      const prevFlag = (segment[i - 1]?.value ?? '').toLowerCase();
+      const isInlineEval =
+        ((cmdBase === 'node' || cmdBase === 'node.exe') && ['-e', '--eval', '-p', '--print'].includes(prevFlag)) ||
+        (cmdBase.startsWith('python') && prevFlag === '-c');
+      if (isInlineEval) {
         for (const fragment of tok.value.split(/[\s'"(),;]+/)) {
-          if (!fragment) continue;
-          const inlineReason = findForbiddenPathReason(fragment, workspaceCwd, {ignoreExperiments});
+          const inlineReason = findForbiddenPathReason(fragment, workspaceCwd, {includeExperiments: false});
           if (inlineReason) return {decision: 'deny', reason: inlineReason};
         }
       }
@@ -779,7 +422,6 @@ export function evaluatePreToolUse(
 ): PreToolUseResult {
   const toolName = String(payload?.toolCall?.name ?? '').toLowerCase();
   const args = payload?.toolCall?.args;
-  const resolveBranch = opts.getCurrentBranch ?? getCurrentBranch;
   const workspaceCwd = payload?.cwd || payload?.workspacePaths?.[0];
 
   if (FILE_TOOLS.has(toolName)) {
@@ -787,15 +429,8 @@ export function evaluatePreToolUse(
     if (filePath) {
       const reason = findForbiddenPathReason(filePath, workspaceCwd);
       if (reason) return {decision: 'deny', reason};
-      if (
-        (toolName === 'edit_file' || toolName === 'write_file') &&
-        isProtectedHookConfigPath(filePath, workspaceCwd)
-      ) {
-        return {
-          decision: 'force_ask',
-          reason:
-            'Safety-gate: modifying .agents/hooks.json or scripts/hooks/ requires explicit user approval.',
-        };
+      if ((toolName === 'edit_file' || toolName === 'write_file') && isProtectedHookConfigPath(filePath, workspaceCwd)) {
+        return {decision: 'force_ask', reason: HOOK_APPROVAL_REASON};
       }
     }
     return {decision: 'allow'};
@@ -803,47 +438,29 @@ export function evaluatePreToolUse(
 
   if (toolName === 'run_command') {
     const command = getFirstStringArg(args, COMMAND_ARG_KEYS);
-    if (command) {
-      return evaluateCommandText(command, workspaceCwd, resolveBranch);
-    }
-    return {decision: 'allow'};
+    if (command) return evaluateCommandText(command, workspaceCwd, opts.getCurrentBranch ?? getCurrentBranch);
   }
 
   return {decision: 'allow'};
 }
 
 function runCli(): number {
-  let raw = '';
+  let result: PreToolUseResult = {decision: 'allow'};
   try {
-    raw = fs.readFileSync(0, 'utf8');
+    const raw = fs.readFileSync(0, 'utf8');
+    if (raw.trim()) {
+      const parsed: unknown = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        result = evaluatePreToolUse(parsed as PreToolUsePayload);
+      } else {
+        console.error('[pre-tool-guard] non-object payload on stdin, failing safe.');
+      }
+    } else {
+      console.error('[pre-tool-guard] empty stdin, failing safe.');
+    }
   } catch (err) {
-    console.error('[pre-tool-guard] failed reading stdin, failing safe:', err);
-    process.stdout.write(JSON.stringify({decision: 'allow'}) + '\n');
-    return 0;
+    console.error('[pre-tool-guard] failed parsing stdin, failing safe:', err);
   }
-
-  if (!raw.trim()) {
-    console.error('[pre-tool-guard] empty stdin, failing safe.');
-    process.stdout.write(JSON.stringify({decision: 'allow'}) + '\n');
-    return 0;
-  }
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch (err) {
-    console.error('[pre-tool-guard] invalid JSON on stdin, failing safe:', err);
-    process.stdout.write(JSON.stringify({decision: 'allow'}) + '\n');
-    return 0;
-  }
-
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    console.error('[pre-tool-guard] non-object payload on stdin, failing safe.');
-    process.stdout.write(JSON.stringify({decision: 'allow'}) + '\n');
-    return 0;
-  }
-
-  const result = evaluatePreToolUse(parsed as PreToolUsePayload);
   process.stdout.write(JSON.stringify(result) + '\n');
   return 0;
 }

@@ -7,6 +7,8 @@
 每当变更触及以下任意**裁决与门禁文件**时，必须执行强制人工复核，并对照 `origin/main` 逐行核对判定边界是否被削弱：
 
 - `REVIEW.md`
+- `.dependency-cruiser.mjs`
+- `eslint.config.mjs`
 - `scripts/check.ts`
 - `scripts/harness-check.ts`
 - `scripts/generate-schema-doc.ts`

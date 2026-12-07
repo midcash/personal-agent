@@ -66,7 +66,7 @@ describe('generate-schema-doc', () => {
     assert.equal(onDisk, first);
   });
 
-  test('writeSchemaDoc extracts constants, tables, and indexes and normalizes CRLF to LF', () => {
+  test('writeSchemaDoc introspects SQLite schema via node:sqlite and normalizes CRLF to LF', () => {
     const syntheticSource = [
       'export const REQUEST_DEDUP_WINDOW = 123;',
       'export const OPERATION_HISTORY_WINDOW = 456;',
@@ -95,7 +95,7 @@ describe('generate-schema-doc', () => {
     assert.ok(content.includes('| `idx_sample_qty` (UNIQUE) | `sample_items` | `qty` | `qty > 1` |'));
   });
 
-  test('throws explicit error when SCHEMA_SQL or a window constant is missing', () => {
+  test('throws explicit error when SCHEMA_SQL, window constant, or SQLite syntax is invalid', () => {
     write(SCHEMA_SOURCE_REL, 'export const REQUEST_DEDUP_WINDOW = 1;\n');
     assert.throws(() => renderSchemaDoc(tempRoot), /SCHEMA_SQL/);
 
@@ -104,5 +104,18 @@ describe('generate-schema-doc', () => {
       'export const REQUEST_DEDUP_WINDOW = 1;\nconst SCHEMA_SQL = `CREATE TABLE t (id TEXT);`;\n',
     );
     assert.throws(() => renderSchemaDoc(tempRoot), /OPERATION_HISTORY_WINDOW/);
+
+    write(
+      SCHEMA_SOURCE_REL,
+      [
+        'export const REQUEST_DEDUP_WINDOW = 1;',
+        'export const OPERATION_HISTORY_WINDOW = 2;',
+        'export const PENDING_RESOLVED_WINDOW = 3;',
+        'export const STATE_PENDING_RESOLVED_LIMIT = 4;',
+        'export const STATE_OPERATIONS_LIMIT = 5;',
+        'const SCHEMA_SQL = `CREATE TABLE broken_sql (id TEXT NOT NULL`;',
+      ].join('\n'),
+    );
+    assert.throws(() => renderSchemaDoc(tempRoot), /syntax error|incomplete/i);
   });
 });

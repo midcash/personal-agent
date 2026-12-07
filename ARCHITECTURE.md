@@ -14,7 +14,7 @@
 
 ## 分层架构与单向依赖
 
-`durable_mvp/` 服务端模块划分为四个严格单向的层次：上层仅可依赖同层或更低层模块，禁止反向引用、循环依赖或新增未登记文件。该拓扑由 `scripts/harness-check.ts` 自动静态校验。
+`durable_mvp/` 服务端模块划分为四个严格单向的层次：上层仅可依赖同层或更低层模块，禁止反向引用、循环依赖或新增未登记文件。依赖方向与 `durable_mvp/web/` 隔离由 `.dependency-cruiser.mjs`（`dependency-cruiser`）自动校验，未登记模块成员由 `scripts/harness-check.ts` 校验。
 
 ```text
 L3 编排与宿主层: agent.ts, http.ts, server.ts
@@ -73,7 +73,7 @@ L0 基础层:       calendar-time.ts, env.ts, documents.ts
 
 ## 工程治理与自动检查索引
 
-- **自动生成文档**：[docs/generated/db-schema.md](docs/generated/db-schema.md)（由 `scripts/generate-schema-doc.ts` 从 `durable_mvp/personal-store.ts` 提取，运行 `npm run docs:generate` 更新）。
-- **路径级规则**：`.agents/rules/`（覆盖后端运行时、Web 前端、桌面壳、验证与 Harness 规范）。
-- **技能与生命周期门禁**：`.agents/skills/`（`verify` 验证路由与 `compound` 经验沉淀）、`.agents/hooks.json`（安全守卫与停止前快检）。
+- **自动生成文档**：[docs/generated/db-schema.md](docs/generated/db-schema.md)（由 `scripts/generate-schema-doc.ts` 基于 Node 22 内置 `node:sqlite` 提取 `durable_mvp/personal-store.ts` schema 生成，运行 `npm run docs:generate` 更新）。
+- **静态门禁**：`.dependency-cruiser.mjs`（`dependency-cruiser` 校验四层拓扑与前端边界）、`eslint.config.mjs`（`eslint` 限制 `DatabaseSync` 与前端 TS 外链）、`scripts/harness-check.ts`（`yaml` + `remark-parse` 校验文档/frontmatter/HTML-CSS 外链与模块登记）。
+- **路径级规则与门禁**：`.agents/rules/`（覆盖后端运行时、Web 前端、桌面壳、验证与 Harness 规范）、`.agents/skills/`（`verify` 与 `compound`）、`.agents/hooks.json`（安全守卫与停止前快检）。
 - **PR 复核基准**：[REVIEW.md](REVIEW.md) 定义结合仓库历史提炼的审查清单与主干锁定基线。

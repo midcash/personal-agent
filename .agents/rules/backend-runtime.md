@@ -8,7 +8,7 @@ description: 后端运行时分层依赖、确定性 UTC+8 时间、SQLite 事�
 
 修改 `durable_mvp/` 服务端 TypeScript 模块时，必须遵守以下边界与原则：
 
-1. **严格单向四层架构**：仅允许上层依赖同层或更低层，禁止反向导入或新增未登记文件；增删模块须同步更新 [ARCHITECTURE.md](../../ARCHITECTURE.md) 与 `scripts/harness-check.ts`：
+1. **严格单向四层架构**：仅允许上层依赖同层或更低层，禁止反向导入或新增未登记文件；增删模块须同步更新 [ARCHITECTURE.md](../../ARCHITECTURE.md)、`.dependency-cruiser.mjs` 及 `scripts/harness-check.ts`（模块层级登记）：
    - L0 基础层：`calendar-time.ts`、`env.ts`、`documents.ts`
    - L1 存储与模型层：`personal-store.ts`、`models.ts`
    - L2 工具层：`calendar.ts`、`web-tools.ts`、`ego-tool.ts`

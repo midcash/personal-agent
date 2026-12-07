@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {afterEach, beforeEach, describe, test} from 'node:test';
 import {writeSchemaDoc} from '../scripts/generate-schema-doc.ts';
 import {DURABLE_MVP_LAYERS, findHarnessProblems} from '../scripts/harness-check.ts';
+
+const REPO_ROOT = path.resolve(import.meta.dirname, '..');
+const DEPCRUISE_BIN = path.join(REPO_ROOT, 'node_modules/dependency-cruiser/bin/dependency-cruiser.mjs');
+const ESLINT_BIN = path.join(REPO_ROOT, 'node_modules/eslint/bin/eslint.js');
 
 const SAMPLE_PERSONAL_STORE = `
 import {DatabaseSync} from 'node:sqlite';
@@ -45,6 +50,7 @@ describe('harness-check', () => {
   }
 
   function createValidFixture(): void {
+    write('tsconfig.json', JSON.stringify({compilerOptions: {target: 'ES2023', module: 'NodeNext'}}, null, 2));
     write('README.md', '# App\nSee [Arch](ARCHITECTURE.md) and `docs/product-behavior.md`.\n');
     write('AGENTS.md', '# Rules\nSee [Arch](ARCHITECTURE.md).\n');
     write(
@@ -97,7 +103,9 @@ describe('harness-check', () => {
     write('desktop/preload.cjs', 'module.exports = {};\n');
 
     for (const file of Object.keys(DURABLE_MVP_LAYERS)) {
-      if (file === 'personal-store.ts') {
+      if (file === 'calendar-time.ts') {
+        write(`durable_mvp/${file}`, "export const DEFAULT_TIME_ZONE = 'Etc/GMT-8';\n");
+      } else if (file === 'personal-store.ts') {
         write(`durable_mvp/${file}`, SAMPLE_PERSONAL_STORE);
       } else if (file === 'server.ts') {
         write(
@@ -134,13 +142,15 @@ describe('harness-check', () => {
     );
   }
 
-  test('valid repository fixture passes all 8 harness checks', () => {
+  test('valid repository fixture passes harness-check', () => {
     assert.deepEqual(findHarnessProblems(root), []);
   });
 
-  test('check 1: detects dead markdown links, nested links, ADR links, inline paths, and travel_agent/', () => {
-    write('README.md', '# App\n[ghost](docs/ghost.md)\n```\n[ignored](docs/nope.md)\n```\n');
-    assertAllHaveFix(findHarnessProblems(root), /docs\/ghost\.md/);
+  test('check 1 (remark-parse): detects dead links, definition links, references/*.md links, inline paths, and travel_agent/', () => {
+    write('README.md', '# App\n[ghost](docs/ghost.md)\n[ref][r]\n\n[r]: docs/ghost-def.md\n```\n[ignored](docs/nope.md)\n```\n');
+    const readmeProblems = findHarnessProblems(root);
+    assertAllHaveFix(readmeProblems, /docs\/ghost\.md/);
+    assertAllHaveFix(readmeProblems, /docs\/ghost-def\.md/);
 
     createValidFixture();
     write('.agents/skills/verify/SKILL.md', '---\nname: verify\ndescription: x\n---\n[bad](../../../docs/missing.md)\n');
@@ -175,7 +185,7 @@ describe('harness-check', () => {
     assertAllHaveFix(findHarnessProblems(root), /AGENTS\.md is missing/);
   });
 
-  test('check 3: validates .agents/rules, .agents/skills, and .agents/hooks.json', () => {
+  test('check 3 (yaml + hooks.json): validates .agents/rules, .agents/skills, and .agents/hooks.json', () => {
     write('.agents/rules/bad-trigger.md', '---\ntrigger: modelDecision\ndescription: camelCase\n---\n');
     assertAllHaveFix(findHarnessProblems(root), /invalid or missing frontmatter trigger/);
 
@@ -188,6 +198,20 @@ describe('harness-check', () => {
     assertAllHaveFix(findHarnessProblems(root), /frontmatter key "glob" is not supported/);
 
     createValidFixture();
+    write(
+      '.agents/rules/yaml-list.md',
+      '---\ntrigger: glob\nglobs:\n  - "**/durable_mvp/*.ts"\ndescription: list\n---\n',
+    );
+    assertAllHaveFix(findHarnessProblems(root), /uses a YAML list/);
+
+    createValidFixture();
+    write(
+      '.agents/rules/backslash.md',
+      '---\ntrigger: glob\nglobs: "**\\\\durable_mvp\\\\*.ts"\ndescription: slash\n---\n',
+    );
+    assertAllHaveFix(findHarnessProblems(root), /contains a backslash/);
+
+    createValidFixture();
     write('.agents/rules/missing-prefix.md', '---\ntrigger: glob\nglobs: "durable_mvp/*.ts"\ndescription: rel\n---\n');
     assertAllHaveFix(findHarnessProblems(root), /missing "\*\*\/"/);
 
@@ -198,17 +222,6 @@ describe('harness-check', () => {
     createValidFixture();
     write('.agents/rules/empty-seg.md', '---\ntrigger: glob\nglobs: "**/durable_mvp/*.ts, "\ndescription: empty\n---\n');
     assertAllHaveFix(findHarnessProblems(root), /empty segment/);
-
-    createValidFixture();
-    write(
-      '.agents/rules/yaml-list.md',
-      '---\ntrigger: glob\nglobs:\n  - "**/durable_mvp/*.ts"\ndescription: list\n---\n',
-    );
-    assertAllHaveFix(findHarnessProblems(root), /uses a YAML list/);
-
-    createValidFixture();
-    write('.agents/rules/backslash.md', '---\ntrigger: glob\nglobs: "durable_mvp\\\\*.ts"\ndescription: win\n---\n');
-    assertAllHaveFix(findHarnessProblems(root), /contains a backslash/);
 
     createValidFixture();
     write('.agents/rules/missing-desc.md', '---\ntrigger: model_decision\n---\n');
@@ -230,34 +243,9 @@ describe('harness-check', () => {
     assertAllHaveFix(findHarnessProblems(root), /failed JSON parse/);
   });
 
-  test('check 4: enforces durable_mvp/ layer dependencies and web/ isolation', () => {
-    // Comments containing import syntax must be ignored.
-    write('durable_mvp/calendar-time.ts', "// import './server.ts';\nexport const DEFAULT_TIME_ZONE = 'Etc/GMT-8';\n");
-    assert.deepEqual(findHarnessProblems(root), []);
-
-    // Unregistered file in durable_mvp/
+  test('check 4: flags unregistered durable_mvp/*.ts files', () => {
     write('durable_mvp/unregistered.ts', 'export {}\n');
     assertAllHaveFix(findHarnessProblems(root), /has no assigned layer/);
-
-    createValidFixture();
-    // L0 -> L1 violation
-    write('durable_mvp/calendar-time.ts', "import './personal-store.ts';\nexport {}\n");
-    assertAllHaveFix(findHarnessProblems(root), /\(L0\) imports higher-layer durable_mvp\/personal-store\.ts \(L1\)/);
-
-    createValidFixture();
-    // L1 -> L2 export-from violation
-    write('durable_mvp/models.ts', "export {x} from './calendar.ts';\n");
-    assertAllHaveFix(findHarnessProblems(root), /\(L1\) imports higher-layer durable_mvp\/calendar\.ts \(L2\)/);
-
-    createValidFixture();
-    // web/ node:* violation
-    write('durable_mvp/web/app.ts', "import fs from 'node:fs';\nconsole.log(fs);\n");
-    assertAllHaveFix(findHarnessProblems(root), /imports Node module "node:fs"/);
-
-    createValidFixture();
-    // web/ escaping outside durable_mvp/web/
-    write('durable_mvp/web/app.ts', "import '../calendar-time.ts';\n");
-    assertAllHaveFix(findHarnessProblems(root), /imports outside durable_mvp\/web\//);
   });
 
   test('check 5: detects missing or stale docs/generated/db-schema.md', () => {
@@ -268,26 +256,81 @@ describe('harness-check', () => {
     assertAllHaveFix(findHarnessProblems(root), /is missing.*npm run docs:generate/);
   });
 
-  test('check 6: detects missing desktop entrypoints', () => {
+  test('check 6 & 7: detects missing desktop entrypoints and external URLs in HTML/CSS', () => {
     fs.rmSync(path.join(root, 'desktop/preload.cjs'));
     assertAllHaveFix(findHarnessProblems(root), /missing desktop entrypoint desktop\/preload\.cjs/);
-  });
 
-  test('check 7: rejects external http(s):// URLs in frontend HTML, CSS, and web TS', () => {
+    createValidFixture();
     write('durable_mvp/index.html', '<script src="https://cdn.example.com/lib.js"></script>\n');
     assertAllHaveFix(findHarnessProblems(root), /durable_mvp\/index\.html contains external URL/);
 
     createValidFixture();
     write('durable_mvp/style.css', '@import url("http://cdn.example.com/font.css");\n');
     assertAllHaveFix(findHarnessProblems(root), /durable_mvp\/style\.css contains external URL/);
-
-    createValidFixture();
-    write('durable_mvp/web/app.ts', "fetch('https://example.com/api');\n");
-    assertAllHaveFix(findHarnessProblems(root), /durable_mvp\/web\/app\.ts contains external URL/);
   });
 
-  test('check 8: restricts new DatabaseSync to personal-store.ts and server.ts', () => {
-    write('durable_mvp/calendar.ts', "import {DatabaseSync} from 'node:sqlite';\nnew DatabaseSync(':memory:');\n");
-    assertAllHaveFix(findHarnessProblems(root), /durable_mvp\/calendar\.ts uses "new DatabaseSync"/);
+  test('dependency-cruiser passes valid fixture and catches upward layer, cycle, server->web, and web isolation violations', () => {
+    const runDepcruise = () => {
+      const res = spawnSync(
+        process.execPath,
+        [DEPCRUISE_BIN, '--config', path.join(REPO_ROOT, '.dependency-cruiser.mjs'), 'durable_mvp'],
+        {cwd: root, encoding: 'utf8'},
+      );
+      if (res.error) throw res.error;
+      return {status: res.status, output: `${res.stdout}\n${res.stderr}`};
+    };
+
+    const ok = runDepcruise();
+    assert.equal(ok.status, 0, ok.output);
+
+    write('durable_mvp/calendar-time.ts', "import './personal-store.ts';\nexport const DEFAULT_TIME_ZONE = 'Etc/GMT-8';\n");
+    write('durable_mvp/calendar.ts', "import './server.ts';\nexport {}\n");
+    write('durable_mvp/env.ts', "import './web/app.ts';\nexport {}\n");
+    write('durable_mvp/web/app.ts', "import fs from 'node:fs';\nimport '../calendar-time.ts';\nconsole.log(fs);\n");
+
+    const bad = runDepcruise();
+    assert.notEqual(bad.status, 0, bad.output);
+    for (const ruleName of [
+      'layer-l0-no-upward-import',
+      'layer-l2-no-upward-import',
+      'no-circular',
+      'server-no-web-import',
+      'web-no-node-builtins',
+      'web-no-outside-local-import',
+    ]) {
+      assert.ok(bad.output.includes(ruleName), `expected ${ruleName} in:\n${bad.output}`);
+    }
+  });
+
+  test('eslint passes valid fixture and catches restricted DatabaseSync, frontend external URLs, and web node:* imports', () => {
+    const runEslint = () => {
+      const res = spawnSync(
+        process.execPath,
+        [ESLINT_BIN, '--config', path.join(REPO_ROOT, 'eslint.config.mjs'), '--format', 'json', 'durable_mvp'],
+        {cwd: root, encoding: 'utf8'},
+      );
+      if (res.error) throw res.error;
+      const reports = JSON.parse(res.stdout) as {filePath: string; messages: {message: string; ruleId: string}[]}[];
+      const messages = reports.flatMap(r =>
+        r.messages.map(m => `${path.relative(root, r.filePath).replace(/\\/g, '/')}: ${m.message}`),
+      );
+      return {status: res.status, messages};
+    };
+
+    const ok = runEslint();
+    assert.equal(ok.status, 0, JSON.stringify(ok.messages));
+    assert.deepEqual(ok.messages, []);
+
+    write('durable_mvp/calendar.ts', "import {DatabaseSync} from 'node:sqlite';\nexport const bad = new DatabaseSync(':memory:');\n");
+    write(
+      'durable_mvp/web/app.ts',
+      "import fs from 'node:fs';\nconst a = 'https://cdn.example.com/x.js';\nconst b = `http://example.com/${String(Boolean(fs))}`;\nconsole.log(a, b);\n",
+    );
+
+    const bad = runEslint();
+    assert.notEqual(bad.status, 0);
+    assert.ok(bad.messages.some(m => m.includes('durable_mvp/calendar.ts') && m.includes('DatabaseSync')), String(bad.messages));
+    assert.ok(bad.messages.some(m => m.includes('durable_mvp/web/app.ts') && m.includes('External http(s)://')), String(bad.messages));
+    assert.ok(bad.messages.some(m => m.includes('durable_mvp/web/app.ts') && m.includes('Node built-in')), String(bad.messages));
   });
 });

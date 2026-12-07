@@ -116,8 +116,12 @@ function main(argv = process.argv.slice(2)): number {
   }
 
   const tscBin = path.join(ROOT, 'node_modules/typescript/bin/tsc');
+  const depcruiseBin = path.join(ROOT, 'node_modules/dependency-cruiser/bin/dependency-cruiser.mjs');
+  const eslintBin = path.join(ROOT, 'node_modules/eslint/bin/eslint.js');
   const steps: string[][] = [
     ...DESKTOP_ENTRY_FILES.map(file => ['--check', file]),
+    [depcruiseBin, '--config', '.dependency-cruiser.mjs', 'durable_mvp'],
+    [eslintBin, 'durable_mvp', 'scripts', 'tests', 'verification/durable-mvp'],
     [tscBin, '-p', 'tsconfig.json', '--noEmit'],
     fast
       ? [tscBin, '-p', 'durable_mvp/tsconfig.web.json', '--noEmit']

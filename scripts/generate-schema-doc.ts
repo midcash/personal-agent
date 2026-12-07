@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 
@@ -31,116 +32,86 @@ export const WINDOW_CONSTANTS = [
   },
 ] as const;
 
-export interface ParsedTable {
+interface MasterRow {
   name: string;
-  columns: {name: string; definition: string}[];
-  constraints: string[];
+  tbl_name: string;
+  sql: string;
 }
 
-export interface ParsedIndex {
+interface TableInfoRow {
   name: string;
-  unique: boolean;
-  table: string;
-  columns: string;
-  whereClause?: string;
 }
 
-function splitTopLevelComma(body: string): string[] {
-  const items: string[] = [];
-  let depth = 0;
-  let current = '';
-  for (let i = 0; i < body.length; i += 1) {
-    const ch = body[i];
-    if (ch === '(') depth += 1;
-    else if (ch === ')' && depth > 0) depth -= 1;
-
-    if (ch === ',' && depth === 0) {
-      const trimmed = current.trim();
-      if (trimmed) items.push(trimmed);
-      current = '';
-      continue;
-    }
-    current += ch;
-  }
-  const tail = current.trim();
-  if (tail) items.push(tail);
-  return items;
-}
-
-function parseTables(schemaSql: string): ParsedTable[] {
-  const tables: ParsedTable[] = [];
-  const headerRe = /CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\(/gi;
-
-  for (const match of schemaSql.matchAll(headerRe)) {
-    const name = match[1];
-    const openIdx = (match.index ?? 0) + match[0].length - 1;
-    let depth = 0;
-    let closeIdx = -1;
-    for (let i = openIdx; i < schemaSql.length; i += 1) {
-      if (schemaSql[i] === '(') depth += 1;
-      else if (schemaSql[i] === ')') {
-        depth -= 1;
-        if (depth === 0) {
-          closeIdx = i;
-          break;
-        }
-      }
-    }
-    if (closeIdx === -1) {
-      throw new Error(`Unterminated CREATE TABLE statement for ${name}`);
-    }
-
-    const body = schemaSql.slice(openIdx + 1, closeIdx);
-    const items = splitTopLevelComma(body);
-    const columns: {name: string; definition: string}[] = [];
-    const constraints: string[] = [];
-
-    for (const item of items) {
-      if (/^(?:CHECK|UNIQUE|PRIMARY\s+KEY|FOREIGN\s+KEY|CONSTRAINT)\b/i.test(item)) {
-        constraints.push(item.replace(/\s+/g, ' '));
-      } else {
-        const spaceIdx = item.search(/\s/);
-        if (spaceIdx === -1) {
-          columns.push({name: item, definition: ''});
-        } else {
-          columns.push({
-            name: item.slice(0, spaceIdx),
-            definition: item.slice(spaceIdx).trim().replace(/\s+/g, ' '),
-          });
-        }
-      }
-    }
-    tables.push({name, columns, constraints});
-  }
-  return tables;
-}
-
-function parseIndexes(schemaSql: string): ParsedIndex[] {
-  const indexes: ParsedIndex[] = [];
-  const indexRe =
-    /CREATE\s+(UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?([A-Za-z_][A-Za-z0-9_]*)\s+ON\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]+)\)(?:\s+WHERE\s+([^;]+))?\s*;/gi;
-
-  for (const match of schemaSql.matchAll(indexRe)) {
-    const entry: ParsedIndex = {
-      name: match[2],
-      unique: Boolean(match[1]),
-      table: match[3],
-      columns: match[4].trim().replace(/\s+/g, ' '),
-    };
-    if (match[5]) entry.whereClause = match[5].trim().replace(/\s+/g, ' ');
-    indexes.push(entry);
-  }
-  return indexes;
+interface IndexInfoRow {
+  name: string | null;
 }
 
 function escapeCell(text: string): string {
   return text.replace(/\|/g, '\\|');
 }
 
-function extractSchemaParts(sourceText: string, sourcePath: string): {
-  schemaSql: string;
-  constants: {name: string; value: number; description: string}[];
-} {
+function extractTableConstraints(createTableSql: string): string[] {
+  const open = createTableSql.indexOf('(');
+  const close = createTableSql.lastIndexOf(')');
+  if (open === -1 || close <= open) return [];
+  return createTableSql
+    .slice(open + 1, close)
+    .split('\n')
+    .map(line => line.trim().replace(/,\s*$/, ''))
+    .filter(line => /^(?:CHECK|UNIQUE|PRIMARY\s+KEY|FOREIGN\s+KEY|CONSTRAINT)\b/i.test(line))
+    .map(line => line.replace(/\s+/g, ' '));
+}
+
+function introspectSchema(schemaSql: string) {
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec(schemaSql);
+
+    const tableRows = db
+      .prepare(
+        "SELECT name, tbl_name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY rowid",
+      )
+      .all() as unknown as MasterRow[];
+
+    const tables = tableRows.map(row => {
+      const escapedName = row.name.replace(/"/g, '""');
+      const cols = db.prepare(`PRAGMA table_info("${escapedName}")`).all() as unknown as TableInfoRow[];
+      return {
+        name: row.name,
+        columns: cols.map(c => c.name),
+        constraints: extractTableConstraints(row.sql),
+      };
+    });
+
+    const indexRows = db
+      .prepare(
+        "SELECT name, tbl_name, sql FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL ORDER BY rowid",
+      )
+      .all() as unknown as MasterRow[];
+
+    const indexes = indexRows.map(row => {
+      const escapedName = row.name.replace(/"/g, '""');
+      const cols = db.prepare(`PRAGMA index_info("${escapedName}")`).all() as unknown as IndexInfoRow[];
+      const whereMatch = row.sql.match(/\bWHERE\s+(.+)$/i);
+      return {
+        name: row.name,
+        unique: /^CREATE\s+UNIQUE\s+INDEX\b/i.test(row.sql),
+        table: row.tbl_name,
+        columns: cols
+          .map(c => c.name ?? '')
+          .filter(Boolean)
+          .join(', '),
+        whereClause: whereMatch ? whereMatch[1].trim().replace(/\s+/g, ' ') : undefined,
+      };
+    });
+
+    return {tables, indexes};
+  } finally {
+    db.close();
+  }
+}
+
+function extractSchemaParts(sourceText: string, sourcePath: string) {
   const normalized = sourceText.replace(/\r\n/g, '\n');
   const sqlMatch = normalized.match(/(?:export\s+)?const\s+SCHEMA_SQL\s*=\s*`([\s\S]*?)`\s*;/);
   if (!sqlMatch || !sqlMatch[1].trim()) {
@@ -157,10 +128,7 @@ function extractSchemaParts(sourceText: string, sourcePath: string): {
     return {name, value: Number(match[1]), description};
   });
 
-  return {
-    schemaSql: sqlMatch[1].trim(),
-    constants,
-  };
+  return {schemaSql: sqlMatch[1].trim(), constants};
 }
 
 /** Render deterministic Markdown schema documentation from durable_mvp/personal-store.ts. */
@@ -168,8 +136,7 @@ export function renderSchemaDoc(root = ROOT): string {
   const sourcePath = path.join(root, SCHEMA_SOURCE_REL);
   const sourceText = fs.readFileSync(sourcePath, 'utf8').replace(/^\uFEFF/, '');
   const {schemaSql, constants} = extractSchemaParts(sourceText, sourcePath);
-  const tables = parseTables(schemaSql);
-  const indexes = parseIndexes(schemaSql);
+  const {tables, indexes} = introspectSchema(schemaSql);
 
   const lines: string[] = [
     SCHEMA_DOC_HEADER,
@@ -191,7 +158,7 @@ export function renderSchemaDoc(root = ROOT): string {
     '| Table | Columns | Table Constraints |',
     '| --- | --- | --- |',
     ...tables.map(t => {
-      const colList = t.columns.map(c => `\`${c.name}\``).join(', ');
+      const colList = t.columns.map(c => `\`${c}\``).join(', ');
       const constraintList = t.constraints.length
         ? t.constraints.map(c => `\`${escapeCell(c)}\``).join('; ')
         : '—';

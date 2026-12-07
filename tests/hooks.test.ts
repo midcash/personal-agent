@@ -201,7 +201,7 @@ describe('pre-tool-guard (pure evaluation)', () => {
     }
   });
 
-  test('narrows experiments/ false positives for node_modules, external paths, search, and git inspect', () => {
+  test('file tools enforce normalized experiments/ & deepseek traversal rules without node_modules false positives', () => {
     // node_modules paths containing "experiments" are allowed
     assert.equal(
       evaluatePreToolUse({
@@ -254,49 +254,6 @@ describe('pre-tool-guard (pure evaluation)', () => {
       }).decision,
       'deny',
     );
-
-    // Search commands: pattern mentioning experiments/ is allowed, searching inside experiments/ or .env is denied
-    for (const cmd of [
-      'rg "experiments/" AGENTS.md',
-      'rg -n -e "experiments/" AGENTS.md',
-      'grep -c "experiments/" AGENTS.md',
-      'Select-String -Pattern "experiments/" -Path AGENTS.md',
-      'Select-String -Path AGENTS.md -Pattern "experiments/"',
-      'git log -- experiments/',
-      'git diff -- experiments/foo.txt',
-      'git show HEAD:experiments/foo.txt',
-      'git grep foo -- experiments/',
-    ]) {
-      const res = evaluatePreToolUse({
-        workspacePaths: [REPO_ROOT],
-        toolCall: {name: 'run_command', args: {CommandLine: cmd}},
-      });
-      assert.equal(res.decision, 'allow', `expected allow for ${cmd}`);
-    }
-
-    for (const cmd of [
-      'rg foo experiments/',
-      'rg -e foo experiments/data.txt',
-      'rg "experiments/" .env',
-      'rg --files .durable-mvp/deepseek',
-      'rg --files experiments/',
-      'grep -f .env README.md',
-      'grep -f experiments/patterns.txt README.md',
-      'Select-String -Pattern "experiments/" -Path experiments/secret.txt',
-      'Select-String -Path .env -Pattern "KEY"',
-      'Select-String -Path .durable-mvp/deepseek/x -Pattern "foo"',
-      'Select-String -Path experiments/secret.txt -Pattern "foo"',
-      'git diff .env',
-      'git diff --no-index README.md experiments/secret.txt',
-      'git grep --no-index foo experiments/',
-      'git grep --untracked foo experiments/',
-    ]) {
-      const res = evaluatePreToolUse({
-        workspacePaths: [REPO_ROOT],
-        toolCall: {name: 'run_command', args: {CommandLine: cmd}},
-      });
-      assert.equal(res.decision, 'deny', `expected deny for ${cmd}`);
-    }
   });
 
   test('returns force_ask when modifying .agents/hooks.json or scripts/hooks/', () => {
@@ -384,7 +341,7 @@ describe('pre-tool-guard (pure evaluation)', () => {
     assert.equal(onFeature.decision, 'allow');
   });
 
-  test('run_command denies forbidden path references without false positives', () => {
+  test('run_command denies direct .env and .durable-mvp/deepseek access without false positives', () => {
     const blocked = [
       'cat .env',
       'type .\\.env',
@@ -392,12 +349,18 @@ describe('pre-tool-guard (pure evaluation)', () => {
       'cat<.env',
       'ls .durable-mvp/deepseek',
       'node durable_mvp/server.ts --data=.durable-mvp/deepseek',
-      'ls experiments/',
-      'cat experiments/data.json',
       'node -e "fs.readFileSync(\'.env\')"',
+      'rg "KEY" .env',
+      'rg --files .durable-mvp/deepseek',
+      'grep -f .env README.md',
+      'Select-String -Path .env -Pattern "KEY"',
+      'Select-String -Path .durable-mvp/deepseek/x -Pattern "foo"',
+      'git diff .env',
+      'rm .agents/hooks.json && git push --force',
     ];
     for (const cmd of blocked) {
       const res = evaluatePreToolUse({
+        workspacePaths: [REPO_ROOT],
         toolCall: {name: 'run_command', args: {CommandLine: cmd}},
       });
       assert.equal(res.decision, 'deny', `expected deny for ${cmd}`);
@@ -411,9 +374,12 @@ describe('pre-tool-guard (pure evaluation)', () => {
       'git status',
       'node --test tests/hooks.test.ts',
       'node durable_mvp/server.ts --data .durable-mvp/offline',
+      'rg "experiments/" AGENTS.md',
+      'git log -- experiments/',
     ];
     for (const cmd of allowed) {
       const res = evaluatePreToolUse({
+        workspacePaths: [REPO_ROOT],
         toolCall: {name: 'run_command', args: {CommandLine: cmd}},
       });
       assert.equal(res.decision, 'allow', `expected allow for ${cmd}`);

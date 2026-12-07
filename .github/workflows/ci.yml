@@ -40,6 +40,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $patterns = @(
             '^REVIEW\.md$',
+            '^\.dependency-cruiser\.mjs$',
+            '^eslint\.config\.mjs$',
             '^scripts/check\.ts$',
             '^scripts/harness-check\.ts$',
             '^scripts/generate-schema-doc\.ts$',
