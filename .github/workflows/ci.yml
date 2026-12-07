@@ -26,7 +26,7 @@ jobs:
       - name: Install locked Node dependencies
         run: npm.cmd ci --ignore-scripts --no-audit --no-fund
 
-      - name: Offline docs, typecheck and Durable MVP checks
+      - name: Offline docs, typecheck, lint, deps and tests
         run: npm.cmd run check
 
   durable-portable:
