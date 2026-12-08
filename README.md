@@ -112,7 +112,7 @@ npm.cmd run pet:deepseek
 npm.cmd run check
 ```
 
-检查不加载 `.env`，不产生模型费用。CI 在 PR 和 main 推送时运行；远端结果另行核实。
+检查不加载 `.env`，不产生模型费用；其中属性测试默认使用固定种子（配置见 [pbt-config.ts](tests/pbt-config.ts)，可设 `PBT_SEED=random`、`PBT_RUNS=<n>` 进行本地高强度探索）。主 CI 在 PR 和 main 推送时运行，历史底层探针仅在触及 `verification/durable-step0` 或手动触发时运行；远端结果另行核实。
 
 ## 历史决策记录
 
