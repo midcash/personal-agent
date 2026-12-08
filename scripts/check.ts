@@ -113,7 +113,7 @@ function main(): number {
   const steps: string[][] = [
     [tscBin, '-p', 'tsconfig.json'],
     [tscBin, '-p', 'durable_mvp/tsconfig.web.json'],
-    [eslintBin, 'durable_mvp', 'scripts', 'tests', 'verification/durable-mvp'],
+    [eslintBin, '.'],
     [depcruiseBin, '--config', '.dependency-cruiser.mjs', 'durable_mvp'],
     ['--test', ...testFiles],
   ];

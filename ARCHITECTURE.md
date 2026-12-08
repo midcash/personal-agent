@@ -1,6 +1,6 @@
 # 架构与模块地图
 
-本项目为纯 Node 22 / TypeScript 的单机 Personal Agent（Pi Durable 1.4.0），分为服务端四层拓扑与两个独立表现层。依赖与静态边界由 `.dependency-cruiser.mjs`（`npm run lint:deps`）与 `eslint.config.mjs`（`npm run lint`）校验。
+本项目服务端与前端核心基于 Node 22 / TypeScript（Pi Durable 1.4.0），另配有独立的 Electron 桌面壳（`desktop/`），分为服务端四层拓扑与两个独立表现层。依赖与静态边界由 `.dependency-cruiser.mjs`（`npm run lint:deps`）与 `eslint.config.mjs`（`npm run lint`）校验。
 
 ## 服务端四层拓扑（`durable_mvp/*.ts`）
 
@@ -26,12 +26,12 @@
 
 - **Web 前端（`durable_mvp/web/`）**：
   - 纯浏览器原生 ES 模块，经 `durable_mvp/tsconfig.web.json` 构建至 `durable_mvp/dist/web/`，配合 `durable_mvp/index.html`、`pet.html`、`style.css`、`pet.css` 运行（主面板入口 `app.ts`，桌宠气泡入口 `pet.ts`）。
-  - 边界：严禁导入 `node:*` 或任何 `durable_mvp/` 服务端模块，仅允许在 `durable_mvp/web/` 内部互相导入；严禁引用外部 `http(s)://` 资源。
+  - 边界：本地模块仅允许在 `durable_mvp/web/` 内部互相导入，严禁导入 `node:*` 或任何 `durable_mvp/` 服务端模块；第三方依赖仅限本地静态资源及纯类型声明，严禁引用外部 `http(s)://` 资源。
 - **桌面壳（`desktop/`）**：
   - 独立 Electron 应用（`desktop/main.mjs`、`desktop/preload.cjs`），依赖隔离在 `desktop/package.json` 内。
   - 边界：仅通过子进程或本地 `http://127.0.0.1:<port>` 与服务端交互，退出时清理子进程释放数据目录锁。
 
 ## 关键静态约束
 
-- **SQLite 入口收敛**：`new DatabaseSync` 仅允许出现在 `durable_mvp/personal-store.ts`（业务库）与 `durable_mvp/server.ts`（进程锁库）。
+- **SQLite 入口收敛**：`node:sqlite` 仅允许在 `durable_mvp/personal-store.ts`（业务库）与 `durable_mvp/server.ts`（进程锁库）中导入使用。
 - **前后端与依赖隔离**：禁止循环依赖、向上跨层导入、服务端导入前端、前端导入服务端/Node 内置模块，以及前端 TS 出现外部 `http(s)://` URL。

@@ -3,10 +3,16 @@ import tseslint from 'typescript-eslint';
 export default [
   {
     ignores: [
+      '.*',
+      '.*/**',
       'durable_mvp/dist/**',
       'node_modules/**',
       'desktop/**',
       'verification/durable-step0/**',
+      'artifacts/**',
+      'build/**',
+      'dist/**',
+      'experiments/**',
     ],
   },
   {
@@ -32,12 +38,16 @@ export default [
     files: ['durable_mvp/*.ts'],
     ignores: ['durable_mvp/personal-store.ts', 'durable_mvp/server.ts'],
     rules: {
-      'no-restricted-syntax': [
+      'no-restricted-imports': [
         'error',
         {
-          selector: 'NewExpression[callee.name="DatabaseSync"]',
-          message:
-            'Direct DatabaseSync instantiation is restricted to personal-store.ts and server.ts. Fix: route business SQLite access through durable_mvp/personal-store.ts.',
+          paths: [
+            {
+              name: 'node:sqlite',
+              message:
+                'Direct node:sqlite imports are restricted to personal-store.ts and server.ts. Fix: route business SQLite access through durable_mvp/personal-store.ts.',
+            },
+          ],
         },
       ],
     },
