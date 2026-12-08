@@ -30,19 +30,21 @@ export function range(start: unknown, end: unknown): [number, number] {
   return [a, b];
 }
 export function zonedClock(timeZone: string) {
-  const formatter = new Intl.DateTimeFormat('en-GB', {calendar: 'iso8601', timeZone,
-    year: 'numeric', era: 'short', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23', timeZoneName: 'longOffset'});
+  // Rely on Intl only for the IANA UTC offset, then compute proleptic Gregorian ISO fields via
+  // pure Date math so negative/extended years never depend on ICU calendar/era part differences.
+  const formatter = new Intl.DateTimeFormat('en-GB', {timeZone, timeZoneName: 'longOffset'});
   const offset = (label?: string) => label?.slice(3).replace('−', '-') || '+00:00';
   const offsetOf = (ms: number) => offset(formatter.formatToParts(ms).find(part => part.type === 'timeZoneName')?.value);
+  const parseOffsetMs = (off: string) => {
+    const match = /^([+-])(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(off);
+    if (!match) throw new Error('时区偏移无效');
+    const sign = match[1] === '-' ? -1 : 1;
+    return sign * (Number(match[2]) * 3600 + Number(match[3]) * 60 + Number(match[4] ?? 0)) * 1000;
+  };
   const format = (ms: number) => {
-    const parts = Object.fromEntries(formatter.formatToParts(ms).map(({type, value}) => [type, value]));
-    // ISO 8601 year 0000 is 1 BC, while 0001 is 1 AD.
-    const year = parts.era === 'BC' ? 1 - Number(parts.year) : Number(parts.year);
-    const isoYear = year < 0 || year > 9999
-      ? (year < 0 ? '-' : '+') + String(Math.abs(year)).padStart(6, '0')
-      : String(year).padStart(4, '0');
-    return `${isoYear}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}:${parts.second}${offset(parts.timeZoneName)}`;
+    const off = offsetOf(ms);
+    const localMs = Math.floor(ms / 1000) * 1000 + parseOffsetMs(off);
+    return new Date(localMs).toISOString().replace(/\.\d{3}Z$/, off);
   };
   const resolve = (wall: string) => {
     const utc = instant(wall + 'Z');
