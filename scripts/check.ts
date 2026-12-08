@@ -102,6 +102,8 @@ function main(): number {
   }
 
   const tscBin = path.join(ROOT, 'node_modules/typescript/bin/tsc');
+  const eslintBin = path.join(ROOT, 'node_modules/eslint/bin/eslint.js');
+  const depcruiseBin = path.join(ROOT, 'node_modules/dependency-cruiser/bin/dependency-cruiser.mjs');
   const testFiles = [
     ...listTestFiles(path.join(ROOT, 'tests')),
     ...listTestFiles(path.join(ROOT, 'verification/durable-mvp')),
@@ -111,6 +113,8 @@ function main(): number {
   const steps: string[][] = [
     [tscBin, '-p', 'tsconfig.json'],
     [tscBin, '-p', 'durable_mvp/tsconfig.web.json'],
+    [eslintBin, '.'],
+    [depcruiseBin, '--config', '.dependency-cruiser.mjs', 'durable_mvp'],
     ['--test', ...testFiles],
   ];
   for (const args of steps) {
