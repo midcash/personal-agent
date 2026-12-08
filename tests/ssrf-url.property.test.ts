@@ -1,8 +1,15 @@
 import assert from 'node:assert/strict';
 import {describe, test} from 'node:test';
 import fc from 'fast-check';
-import {validateEgoInput, validateEgoUrl, validateEgoUrlWithDns} from '../durable_mvp/ego-tool.ts';
-import {isBlockedIp, isBlockedIpv4Octets, validateFetchUrlSyntax} from '../durable_mvp/web-tools.ts';
+import {buildEgoScript, validateEgoInput, validateEgoUrl, validateEgoUrlWithDns} from '../durable_mvp/ego-tool.ts';
+import {
+  BLOCKED_HOSTNAMES,
+  BLOCKED_HOST_SUFFIXES,
+  CLOUD_METADATA_HOSTNAMES,
+  isBlockedIp,
+  isBlockedIpv4Octets,
+  validateFetchUrlSyntax,
+} from '../durable_mvp/web-tools.ts';
 import {pbtParams} from './pbt-config.ts';
 
 type Octets = readonly [number, number, number, number];
@@ -306,5 +313,82 @@ describe('SSRF, IP, and URL validator property tests', () => {
       }),
       pbtParams({numRuns: 100, seedOffset: 207}),
     );
+  });
+
+  test('buildEgoScript enforces shared host/suffix blocklists in CDP subresource patterns and runtime redirect checks', async () => {
+    const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as new (
+      ...args: string[]
+    ) => (
+      taskSpace: unknown,
+      listTaskSpaces: unknown,
+      claimTaskSpace: unknown,
+      takeOverTaskSpace: unknown,
+      consoleObj: {log: (line: string) => void},
+    ) => Promise<void>;
+
+    const runOpenWithRedirect = async (redirectTarget: string, allowPrivateUrls: boolean) => {
+      const marker = '__PARITY_MARKER__:';
+      const input = validateEgoInput({action: 'open', url: 'https://93.184.216.34/'}, {allowPrivateUrls});
+      const script = buildEgoScript(input, marker);
+      const runner = new AsyncFunction('taskSpace', 'listTaskSpaces', 'claimTaskSpace', 'takeOverTaskSpace', 'console', script);
+
+      let capturedPatterns: string[] = [];
+      let currentUrl = 'about:blank';
+      let evacuated = false;
+      const fakePage = {
+        label: 'p1',
+        cdp: async (method: string, params?: Record<string, unknown>) => {
+          if (method === 'Network.setBlockedURLs' && Array.isArray(params?.urlPatterns)) {
+            capturedPatterns = (params.urlPatterns as Array<{urlPattern: string}>).map(p => p.urlPattern);
+          }
+        },
+        goto: async (target: string) => {
+          if (target === 'about:blank') {
+            evacuated = true;
+            currentUrl = 'about:blank';
+          } else {
+            currentUrl = redirectTarget;
+          }
+        },
+        url: async () => currentUrl,
+        title: async () => 'Should Not Read',
+        snapshot: async () => 'Should Not Read',
+      };
+      const fakeTask = {spaceId: 1, pages: async () => [], tabs: async () => [], newPage: async () => fakePage};
+      const logs: string[] = [];
+      await runner(async () => fakeTask, async () => [], async () => fakeTask, async () => fakeTask, {
+        log: line => logs.push(String(line)),
+      });
+      const line = logs.find(entry => entry.startsWith(marker));
+      assert.ok(line, 'Expected emitted marker payload');
+      const payload = JSON.parse(line.slice(marker.length)) as {ok: boolean; error?: string};
+      return {capturedPatterns, evacuated, payload};
+    };
+
+    // 1. Default mode: every shared hostname & suffix is blocked in CDP subresource patterns and evacuated on redirect.
+    const defaultRun = await runOpenWithRedirect('http://router.home.arpa/admin', false);
+    assert.equal(defaultRun.evacuated, true);
+    assert.equal(defaultRun.payload.ok, false);
+    assert.match(defaultRun.payload.error ?? '', /Blocked browser navigation\/redirect/);
+    for (const host of BLOCKED_HOSTNAMES) {
+      assert.ok(defaultRun.capturedPatterns.includes(`http://${host}/*`), `Missing http pattern for ${host}`);
+      assert.ok(defaultRun.capturedPatterns.includes(`https://${host}/*`), `Missing https pattern for ${host}`);
+      assert.ok(defaultRun.capturedPatterns.includes(`http://${host}:*/*`), `Missing http:port pattern for ${host}`);
+    }
+    for (const suffix of BLOCKED_HOST_SUFFIXES) {
+      assert.ok(defaultRun.capturedPatterns.includes(`http://*${suffix}/*`), `Missing http suffix pattern for ${suffix}`);
+      assert.ok(defaultRun.capturedPatterns.includes(`https://*${suffix}/*`), `Missing https suffix pattern for ${suffix}`);
+      assert.ok(defaultRun.capturedPatterns.includes(`http://*${suffix}:*/*`), `Missing http:port suffix pattern for ${suffix}`);
+    }
+
+    // 2. allowPrivateUrls: true still blocks every shared cloud metadata hostname in CDP patterns and runtime redirects.
+    for (const metadataHost of CLOUD_METADATA_HOSTNAMES) {
+      const metaRun = await runOpenWithRedirect(`http://${metadataHost}/latest/meta-data/`, true);
+      assert.equal(metaRun.evacuated, true, `Expected evacuation for metadata host ${metadataHost}`);
+      assert.equal(metaRun.payload.ok, false);
+      assert.match(metaRun.payload.error ?? '', /Blocked cloud metadata host in browser/);
+      assert.ok(metaRun.capturedPatterns.includes(`http://${metadataHost}/*`), `Missing metadata CDP pattern for ${metadataHost}`);
+      assert.ok(metaRun.capturedPatterns.includes(`http://${metadataHost}:*/*`), `Missing metadata port CDP pattern for ${metadataHost}`);
+    }
   });
 });

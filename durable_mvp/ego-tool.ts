@@ -603,9 +603,15 @@ function serializeForScript(value: unknown): string {
 export function buildEgoScript(input: ValidatedEgoInput, marker: string): string {
   const serializedInput = serializeForScript(input);
   const serializedMarker = serializeForScript(marker);
+  const serializedCloudMetadataHostnames = serializeForScript([...CLOUD_METADATA_HOSTNAMES]);
+  const serializedBlockedHostnames = serializeForScript([...BLOCKED_HOSTNAMES]);
+  const serializedBlockedHostSuffixes = serializeForScript([...BLOCKED_HOST_SUFFIXES]);
   // All model-supplied inputs enter strictly as JSON data in INPUT; never interpolated as code.
   return `const INPUT = ${serializedInput};
 const MARKER = ${serializedMarker};
+const CLOUD_METADATA_HOSTNAMES = new Set(${serializedCloudMetadataHostnames});
+const BLOCKED_HOSTNAMES = new Set(${serializedBlockedHostnames});
+const BLOCKED_HOST_SUFFIXES = ${serializedBlockedHostSuffixes};
 const dnsPromises = await import('node:dns/promises');
 const {isIP: netIsIP} = await import('node:net');
 
@@ -681,8 +687,7 @@ function isCloudMetadataHost(bare) {
   if (
     bare === '169.254.169.254' ||
     bare === '100.100.100.200' ||
-    bare === 'metadata.google.internal' ||
-    bare === 'metadata.goog'
+    CLOUD_METADATA_HOSTNAMES.has(bare)
   ) {
     return true;
   }
@@ -747,7 +752,10 @@ async function assertAllowedBrowserUrl(rawUrl, allowPrivateUrls) {
     throw new Error('Blocked cloud metadata host in browser: ' + parsed.hostname);
   }
   if (!allowPrivateUrls) {
-    if (bare === 'localhost' || bare.endsWith('.localhost') || bare.endsWith('.local') || bare.endsWith('.internal')) {
+    if (
+      BLOCKED_HOSTNAMES.has(bare) ||
+      BLOCKED_HOST_SUFFIXES.some((suffix) => bare.endsWith(suffix))
+    ) {
       throw new Error('Blocked local/internal host in browser: ' + parsed.hostname);
     }
     if (netIsIP(bare) !== 0 && isBlockedIpInBrowser(bare)) {
@@ -824,28 +832,37 @@ function buildBlockedUrlPatterns(allowPrivateUrls) {
     'https://100.100.100.200/*',
     'http://100.100.100.200:*/*',
     'https://100.100.100.200:*/*',
-    'http://metadata.google.internal/*',
-    'https://metadata.google.internal/*',
-    'http://metadata.goog/*',
-    'https://metadata.goog/*',
     'http://[fd00:ec2::254]/*',
     'https://[fd00:ec2::254]/*',
     'file://*',
   ];
-  if (!allowPrivateUrls) {
+  for (const host of CLOUD_METADATA_HOSTNAMES) {
     patterns.push(
-      'http://localhost/*',
-      'https://localhost/*',
-      'http://localhost:*/*',
-      'https://localhost:*/*',
-      'http://*.localhost/*',
-      'https://*.localhost/*',
-      'http://*.localhost:*/*',
-      'https://*.localhost:*/*',
-      'http://*.local/*',
-      'https://*.local/*',
-      'http://*.internal/*',
-      'https://*.internal/*',
+      'http://' + host + '/*',
+      'https://' + host + '/*',
+      'http://' + host + ':*/*',
+      'https://' + host + ':*/*',
+    );
+  }
+  if (!allowPrivateUrls) {
+    for (const host of BLOCKED_HOSTNAMES) {
+      if (CLOUD_METADATA_HOSTNAMES.has(host)) continue;
+      patterns.push(
+        'http://' + host + '/*',
+        'https://' + host + '/*',
+        'http://' + host + ':*/*',
+        'https://' + host + ':*/*',
+      );
+    }
+    for (const suffix of BLOCKED_HOST_SUFFIXES) {
+      patterns.push(
+        'http://*' + suffix + '/*',
+        'https://*' + suffix + '/*',
+        'http://*' + suffix + ':*/*',
+        'https://*' + suffix + ':*/*',
+      );
+    }
+    patterns.push(
       'http://127.*',
       'https://127.*',
       'http://10.*',
