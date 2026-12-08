@@ -304,18 +304,22 @@ export function isBlockedIp(rawIp: string): boolean {
   return false;
 }
 
-const BLOCKED_HOSTNAMES = new Set([
-  'localhost',
-  'localhost.localdomain',
-  'ip6-localhost',
-  'ip6-loopback',
+export const CLOUD_METADATA_HOSTNAMES: ReadonlySet<string> = new Set([
   'metadata',
   'metadata.goog',
   'metadata.google.internal',
   'instance-data',
 ]);
 
-const BLOCKED_HOST_SUFFIXES = [
+export const BLOCKED_HOSTNAMES: ReadonlySet<string> = new Set([
+  'localhost',
+  'localhost.localdomain',
+  'ip6-localhost',
+  'ip6-loopback',
+  ...CLOUD_METADATA_HOSTNAMES,
+]);
+
+export const BLOCKED_HOST_SUFFIXES: readonly string[] = [
   '.localhost',
   '.localhost.localdomain',
   '.local',

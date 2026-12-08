@@ -19,7 +19,8 @@ export function nowInDefaultZone(ms = nowProvider()) {
 export function instant(value: unknown) {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(Z|[+-]\d{2}:\d{2})$/.test(value)) throw new Error('请提供含时区偏移的完整日期时间');
   const date = value.slice(0, 10);
-  if (new Date(date).toISOString().slice(0, 10) !== date || !Number.isFinite(Date.parse(value)) ||
+  const dateMs = Date.parse(date);
+  if (!Number.isFinite(dateMs) || new Date(dateMs).toISOString().slice(0, 10) !== date || !Number.isFinite(Date.parse(value)) ||
       Number(value.slice(11, 13)) > 23 || Number(value.slice(14, 16)) > 59 || Number(value.slice(17, 19)) > 59) throw new Error('日期时间无效');
   return Date.parse(value);
 }
@@ -29,19 +30,21 @@ export function range(start: unknown, end: unknown): [number, number] {
   return [a, b];
 }
 export function zonedClock(timeZone: string) {
-  const formatter = new Intl.DateTimeFormat('en-GB', {calendar: 'iso8601', timeZone,
-    year: 'numeric', era: 'short', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23', timeZoneName: 'longOffset'});
+  // Rely on Intl only for the IANA UTC offset, then compute proleptic Gregorian ISO fields via
+  // pure Date math so negative/extended years never depend on ICU calendar/era part differences.
+  const formatter = new Intl.DateTimeFormat('en-GB', {timeZone, timeZoneName: 'longOffset'});
   const offset = (label?: string) => label?.slice(3).replace('−', '-') || '+00:00';
   const offsetOf = (ms: number) => offset(formatter.formatToParts(ms).find(part => part.type === 'timeZoneName')?.value);
+  const parseOffsetMs = (off: string) => {
+    const match = /^([+-])(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(off);
+    if (!match) throw new Error('时区偏移无效');
+    const sign = match[1] === '-' ? -1 : 1;
+    return sign * (Number(match[2]) * 3600 + Number(match[3]) * 60 + Number(match[4] ?? 0)) * 1000;
+  };
   const format = (ms: number) => {
-    const parts = Object.fromEntries(formatter.formatToParts(ms).map(({type, value}) => [type, value]));
-    // ISO 8601 year 0000 is 1 BC, while 0001 is 1 AD.
-    const year = parts.era === 'BC' ? 1 - Number(parts.year) : Number(parts.year);
-    const isoYear = year < 0 || year > 9999
-      ? (year < 0 ? '-' : '+') + String(Math.abs(year)).padStart(6, '0')
-      : String(year).padStart(4, '0');
-    return `${isoYear}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}:${parts.second}${offset(parts.timeZoneName)}`;
+    const off = offsetOf(ms);
+    const localMs = Math.floor(ms / 1000) * 1000 + parseOffsetMs(off);
+    return new Date(localMs).toISOString().replace(/\.\d{3}Z$/, off);
   };
   const resolve = (wall: string) => {
     const utc = instant(wall + 'Z');
@@ -98,9 +101,12 @@ export function resolveWhen(input: unknown, nowMs = Date.now(), timeZone = DEFAU
     let date;
     if (spec.day !== undefined) {
       if (typeof spec.day !== 'string' || !Object.hasOwn(DAY_OFFSETS, spec.day)) return {ok: false, reason: '日期格式无效'};
-      date = addDays(clock.format(nowMs).slice(0, 10), DAY_OFFSETS[spec.day]);
+      const todayIso = clock.format(nowMs).slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(todayIso)) return {ok: false, reason: '日期时间无效'};
+      date = addDays(todayIso, DAY_OFFSETS[spec.day]);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return {ok: false, reason: '日期时间无效'};
     } else if (spec.date !== undefined) {
-      if (typeof spec.date !== 'string') return {ok: false, reason: '日期格式无效'};
+      if (typeof spec.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(spec.date)) return {ok: false, reason: '日期格式无效'};
       const parsed = Date.parse(spec.date);
       if (!Number.isFinite(parsed) || new Date(parsed).toISOString().slice(0, 10) !== spec.date)
         return {ok: false, reason: '日期格式无效'};
@@ -117,5 +123,18 @@ export function resolveWhen(input: unknown, nowMs = Date.now(), timeZone = DEFAU
       return {ok: false, reason: error instanceof Error ? error.message : String(error)};
     }
   }
-  return durationMs === undefined ? {ok: true, start} : {ok: true, start, end: clock.format(instant(start) + durationMs)};
+  let startMs: number;
+  try {
+    startMs = instant(start);
+  } catch {
+    return {ok: false, reason: '日期时间无效'};
+  }
+  if (durationMs === undefined) return {ok: true, start};
+  const end = clock.format(startMs + durationMs);
+  try {
+    instant(end);
+  } catch {
+    return {ok: false, reason: '日期时间无效'};
+  }
+  return {ok: true, start, end};
 }
