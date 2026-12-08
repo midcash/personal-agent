@@ -4,7 +4,12 @@ import dns from 'node:dns';
 import {isIP} from 'node:net';
 import {Type} from '@earendil-works/pi-ai';
 import {defineTool} from '@earendil-works/pi-durable';
-import {isBlockedIp} from './web-tools.ts';
+import {
+  BLOCKED_HOSTNAMES,
+  BLOCKED_HOST_SUFFIXES,
+  CLOUD_METADATA_HOSTNAMES,
+  isBlockedIp,
+} from './web-tools.ts';
 
 export const EGO_ALLOWED_ACTIONS = [
   'open',
@@ -226,8 +231,7 @@ function isCloudMetadataHost(bare: string): boolean {
   if (
     bare === '169.254.169.254' ||
     bare === '100.100.100.200' ||
-    bare === 'metadata.google.internal' ||
-    bare === 'metadata.goog'
+    CLOUD_METADATA_HOSTNAMES.has(bare)
   ) {
     return true;
   }
@@ -277,7 +281,10 @@ function isDisallowedHost(hostname: string, allowPrivateUrls: boolean): string |
 
   if (allowPrivateUrls) return null;
 
-  if (bare === 'localhost' || bare.endsWith('.localhost') || bare.endsWith('.local') || bare.endsWith('.internal')) {
+  if (
+    BLOCKED_HOSTNAMES.has(bare) ||
+    BLOCKED_HOST_SUFFIXES.some(suffix => bare.endsWith(suffix))
+  ) {
     return `Blocked local/internal host: ${hostname}`;
   }
   const ipVersion = isIP(bare);

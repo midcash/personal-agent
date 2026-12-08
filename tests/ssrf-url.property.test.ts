@@ -42,14 +42,18 @@ const anyIpv4Arb: fc.Arbitrary<Octets> = fc.oneof(
   ),
 );
 
-const publicIpv4Arb: fc.Arbitrary<Octets> = fc
-  .tuple(
-    fc.integer({min: 1, max: 223}),
-    fc.integer({min: 0, max: 255}),
-    fc.integer({min: 0, max: 255}),
-    fc.integer({min: 0, max: 255}),
-  )
-  .filter(([a, b, c, d]) => !isBlockedIpv4Octets(a, b, c, d));
+// Independently constructed public unicast IPv4 ranges (does NOT call isBlockedIpv4Octets,
+// preventing tautological oracle bias that would mask over-blocking regressions).
+const publicIpv4Arb: fc.Arbitrary<Octets> = fc.oneof(
+  fc.constantFrom<Octets>([1, 1, 1, 1], [8, 8, 8, 8], [9, 9, 9, 9], [93, 184, 216, 34], [151, 101, 1, 69]),
+  fc.tuple(fc.integer({min: 1, max: 9}), fc.integer({min: 0, max: 255}), fc.integer({min: 0, max: 255}), fc.integer({min: 1, max: 254})),
+  fc.tuple(fc.integer({min: 11, max: 99}), fc.integer({min: 0, max: 255}), fc.integer({min: 0, max: 255}), fc.integer({min: 1, max: 254})),
+  fc.tuple(fc.integer({min: 101, max: 126}), fc.integer({min: 0, max: 255}), fc.integer({min: 0, max: 255}), fc.integer({min: 1, max: 254})),
+  fc.tuple(fc.integer({min: 128, max: 168}), fc.integer({min: 0, max: 255}), fc.integer({min: 0, max: 255}), fc.integer({min: 1, max: 254})),
+  fc.tuple(fc.integer({min: 173, max: 191}), fc.integer({min: 0, max: 255}), fc.integer({min: 0, max: 255}), fc.integer({min: 1, max: 254})),
+  fc.tuple(fc.integer({min: 193, max: 197}), fc.integer({min: 0, max: 255}), fc.integer({min: 0, max: 255}), fc.integer({min: 1, max: 254})),
+  fc.tuple(fc.integer({min: 204, max: 223}), fc.integer({min: 0, max: 255}), fc.integer({min: 0, max: 255}), fc.integer({min: 1, max: 254})),
+);
 
 const metadataIpv4Arb: fc.Arbitrary<Octets> = fc.constantFrom<Octets>(
   [169, 254, 169, 254],
@@ -151,7 +155,16 @@ describe('SSRF, IP, and URL validator property tests', () => {
         const lo = (~(((o[2] << 8) | o[3])) & 0xffff).toString(16);
         return `[2001:0:${w2.toString(16)}:${w3.toString(16)}:${w4.toString(16)}:${w5.toString(16)}:${hi}:${lo}]`;
       }),
-      fc.constantFrom('[fd00:ec2::254]', '[FD00:0EC2:0:0:0:0:0:254]', 'metadata.google.internal', 'METADATA.GOOG.'),
+      fc.constantFrom(
+        '[fd00:ec2::254]',
+        '[FD00:0EC2:0:0:0:0:0:254]',
+        'metadata',
+        'METADATA.',
+        'metadata.google.internal',
+        'METADATA.GOOG.',
+        'instance-data',
+        'INSTANCE-DATA.',
+      ),
     );
 
     fc.assert(
@@ -207,16 +220,50 @@ describe('SSRF, IP, and URL validator property tests', () => {
       .tuple(
         fc.constantFrom('http', 'https'),
         fc.oneof(
-          fc.constantFrom('localhost', 'LOCALHOST', 'localhost.', 'sub.localhost', 'printer.local', 'svc.internal'),
+          fc.constantFrom(
+            'localhost',
+            'LOCALHOST',
+            'localhost.',
+            'localhost.localdomain',
+            'ip6-localhost',
+            'ip6-loopback',
+            'metadata',
+            'metadata.goog',
+            'metadata.google.internal',
+            'instance-data',
+            'sub.localhost',
+            'sub.localhost.localdomain',
+            'printer.local',
+            'svc.internal',
+            'router.home.arpa',
+          ),
           fc.stringMatching(/^[a-z0-9]{1,10}$/).map(label => `${label}.localhost`),
+          fc.stringMatching(/^[a-z0-9]{1,10}$/).map(label => `${label}.localhost.localdomain`),
           fc.stringMatching(/^[a-z0-9]{1,10}$/).map(label => `${label}.internal.`),
+          fc.stringMatching(/^[a-z0-9]{1,10}$/).map(label => `${label}.home.arpa`),
         ),
       )
       .map(([scheme, host]) => `${scheme}://${host}/test`);
 
-    const blockedIpUrlArb = fc
-      .tuple(fc.constantFrom('http', 'https'), blockedIpv4Arb)
-      .map(([scheme, octets]) => `${scheme}://${formatIpv4(octets)}/`);
+    const blockedIpUrlArb = fc.oneof(
+      fc
+        .tuple(fc.constantFrom('http', 'https'), blockedIpv4Arb)
+        .map(([scheme, octets]) => `${scheme}://${formatIpv4(octets)}/`),
+      fc.constantFrom(
+        'http://[::1]/',
+        'http://[::]/',
+        'http://[::ffff:127.0.0.1]/',
+        'http://[::ffff:169.254.169.254]/',
+        'http://[64:ff9b::127.0.0.1]/',
+        'http://[2002:7f00:1::1]/',
+        'http://[fe80::1]/',
+        'http://0x7f000001/',
+        'http://2130706433/',
+        'http://0177.0.0.1/',
+        'http://127.1/',
+        'http://0xa9fea9fe/',
+      ),
+    );
 
     const allForbiddenArb = fc.oneof(badSchemeUrlArb, credUrlArb, localHostUrlArb, blockedIpUrlArb);
 

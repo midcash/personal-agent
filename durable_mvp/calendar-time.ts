@@ -99,9 +99,11 @@ export function resolveWhen(input: unknown, nowMs = Date.now(), timeZone = DEFAU
     let date;
     if (spec.day !== undefined) {
       if (typeof spec.day !== 'string' || !Object.hasOwn(DAY_OFFSETS, spec.day)) return {ok: false, reason: '日期格式无效'};
-      date = addDays(clock.format(nowMs).slice(0, 10), DAY_OFFSETS[spec.day]);
+      const todayIso = clock.format(nowMs).slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(todayIso)) return {ok: false, reason: '日期时间无效'};
+      date = addDays(todayIso, DAY_OFFSETS[spec.day]);
     } else if (spec.date !== undefined) {
-      if (typeof spec.date !== 'string') return {ok: false, reason: '日期格式无效'};
+      if (typeof spec.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(spec.date)) return {ok: false, reason: '日期格式无效'};
       const parsed = Date.parse(spec.date);
       if (!Number.isFinite(parsed) || new Date(parsed).toISOString().slice(0, 10) !== spec.date)
         return {ok: false, reason: '日期格式无效'};
@@ -118,5 +120,18 @@ export function resolveWhen(input: unknown, nowMs = Date.now(), timeZone = DEFAU
       return {ok: false, reason: error instanceof Error ? error.message : String(error)};
     }
   }
-  return durationMs === undefined ? {ok: true, start} : {ok: true, start, end: clock.format(instant(start) + durationMs)};
+  let startMs: number;
+  try {
+    startMs = instant(start);
+  } catch (error) {
+    return {ok: false, reason: error instanceof Error ? error.message : String(error)};
+  }
+  if (durationMs === undefined) return {ok: true, start};
+  const end = clock.format(startMs + durationMs);
+  try {
+    instant(end);
+  } catch (error) {
+    return {ok: false, reason: error instanceof Error ? error.message : String(error)};
+  }
+  return {ok: true, start, end};
 }

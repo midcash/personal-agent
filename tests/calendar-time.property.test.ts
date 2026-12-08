@@ -60,6 +60,19 @@ describe('calendar-time property tests', () => {
   });
 
   test('zonedClock.resolve in DST zones either round-trips exact wall time or rejects gaps/ambiguities', () => {
+    // Explicit deterministic anchors so a broken resolver that rejects everything (or accepts gaps/overlaps) fails immediately.
+    const ny = zonedClock('America/New_York');
+    assert.throws(() => ny.resolve('2026-03-08T02:30:00'), /不存在或有歧义/);
+    assert.throws(() => ny.resolve('2026-11-01T01:30:00'), /不存在或有歧义/);
+    assert.equal(ny.resolve('2026-03-08T01:30:00'), '2026-03-08T01:30:00-05:00');
+    assert.equal(ny.resolve('2026-03-08T03:30:00'), '2026-03-08T03:30:00-04:00');
+    assert.equal(ny.resolve('2026-11-01T02:30:00'), '2026-11-01T02:30:00-05:00');
+
+    const london = zonedClock('Europe/London');
+    assert.throws(() => london.resolve('2026-03-29T01:30:00'), /不存在或有歧义/);
+    assert.throws(() => london.resolve('2026-10-25T01:30:00'), /不存在或有歧义/);
+    assert.equal(london.resolve('2026-07-15T12:00:00'), '2026-07-15T12:00:00+01:00');
+
     // Focus heavily around DST transition months (Mar, Apr, Oct, Nov) plus general dates.
     const dstWallArb = fc
       .record({
@@ -76,6 +89,7 @@ describe('calendar-time property tests', () => {
           `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}:${String(second).padStart(2, '0')}`,
       );
 
+    let resolvedCount = 0;
     fc.assert(
       fc.property(dstWallArb, fc.constantFrom(...DST_ZONES), (wall, tz) => {
         const clock = zonedClock(tz);
@@ -86,12 +100,14 @@ describe('calendar-time property tests', () => {
           assert.match(error instanceof Error ? error.message : String(error), /不存在或有歧义/);
           return;
         }
+        resolvedCount++;
         // When resolved succeeds, formatting the parsed instant must reproduce the exact same wall time & offset.
         assert.equal(resolved.slice(0, 19), wall);
         assert.equal(clock.format(instant(resolved)), resolved);
       }),
       pbtParams({numRuns: 200, seedOffset: 3}),
     );
+    assert.ok(resolvedCount > 0, 'Expected random DST samples to exercise valid resolutions');
   });
 
   test('nowInDefaultZone matches Etc/GMT-8 wall clock and preserves exact millisecond epoch', () => {
@@ -167,11 +183,58 @@ describe('calendar-time property tests', () => {
     );
   });
 
-  test('resolveWhen is total on arbitrary inputs and enforces duration conservation and mutual exclusion', () => {
-    // 1. Totality: arbitrary untrusted inputs must never throw uncaught exceptions.
+  test('resolveWhen is total on arbitrary and boundary-year structured inputs and enforces duration conservation and mutual exclusion', () => {
+    // Explicit 0000/9999 boundary-year regressions: never throw uncaught and never emit unparseable 6-digit years.
+    for (const edgeCase of [
+      {date: '-000001-01', time: '10:00'},
+      {date: '9999-12-31', time: '23:30', durationMinutes: 60},
+      {absolute: '0000-01-01T01:00:00+14:00', durationMinutes: 10},
+      {absolute: '9999-12-31T20:00:00Z'},
+    ]) {
+      const res = resolveWhen(edgeCase, Date.parse('2026-12-07T00:00:00Z'), DEFAULT_TIME_ZONE);
+      assert.equal(res.ok, false, `Expected out-of-range year spec ${JSON.stringify(edgeCase)} to fail gracefully`);
+    }
+
+    // 1. Totality: both arbitrary values and domain-shaped fuzzy records (including extreme years) must never throw
+    //    and any ok:true output must be strictly parseable by instant().
+    const boundaryDateArb = fc.oneof(
+      validYmdArb,
+      fc.constantFrom('0000-01-01', '9999-12-31', '-000001-01', '2026-02-29', '2026-13-01', ''),
+    );
+    const boundaryAbsoluteArb = fc.oneof(
+      fc.constantFrom(
+        '0000-01-01T00:00:00Z',
+        '0000-01-01T01:00:00+14:00',
+        '9999-12-31T20:00:00Z',
+        '9999-12-31T23:59:59+08:00',
+        '2026-03-08T02:30:00',
+        'not-a-date',
+      ),
+      epochMsSecArb.map(ms => zonedClock(DEFAULT_TIME_ZONE).format(ms)),
+    );
+    const structuredWhenArb = fc.record(
+      {
+        day: fc.oneof(validDayTokenArb, fc.constantFrom('yesterday', '', 123)),
+        date: fc.oneof(boundaryDateArb, fc.constant(null)),
+        time: fc.oneof(validHhMmArb, fc.constantFrom('24:00', '9:00', '23:30', '00:00', 42)),
+        absolute: fc.oneof(boundaryAbsoluteArb, fc.constant(null)),
+        offsetMinutes: fc.oneof(fc.integer({min: -600_000, max: 600_000}), fc.constantFrom(1.5, Number.NaN, '10')),
+        durationMinutes: fc.oneof(fc.integer({min: -10, max: 600_000}), fc.constantFrom(60, 525_600, 0, 1.5, '60')),
+      },
+      {requiredKeys: []},
+    );
+
+    const boundaryNowMsArb = fc.oneof(
+      epochMsSecArb,
+      fc.constantFrom(
+        Date.parse('0000-01-01T00:00:00Z'),
+        Date.parse('9999-12-31T23:00:00Z'),
+      ),
+    );
+
     fc.assert(
-      fc.property(fc.anything(), epochMsSecArb, (garbage, nowMs) => {
-        const res = resolveWhen(garbage, nowMs, DEFAULT_TIME_ZONE);
+      fc.property(fc.oneof(structuredWhenArb, fc.anything()), boundaryNowMsArb, (input, nowMs) => {
+        const res = resolveWhen(input, nowMs, DEFAULT_TIME_ZONE);
         assert.equal(typeof res.ok, 'boolean');
         if (res.ok) {
           assert.equal(typeof res.start, 'string');
@@ -184,7 +247,7 @@ describe('calendar-time property tests', () => {
           assert.ok(res.reason.length > 0);
         }
       }),
-      pbtParams({numRuns: 200, seedOffset: 9}),
+      pbtParams({numRuns: 250, seedOffset: 9}),
     );
 
     // 2. Valid relative-day specs conserve exact date offset, wall time, and durationMinutes.

@@ -54,7 +54,10 @@ interface StoreModel {
   opSeq: number;
   // Ordered list preserves SQLite insertion order (`ORDER BY seq ASC`).
   events: CalendarEvent[];
+  // Map insertion order matches `calendar_pending.seq ASC`.
   pending: Map<string, ModelPending>;
+  // Resolved confirmation IDs evicted by `pendingResolvedWindow`.
+  evictedPendingIds: Set<string>;
   // Bounded FIFO tracking exact keys still inside operationHistoryWindow.
   calendarOpOrder: string[];
   calendarOps: Map<string, RecordedCalendarOp>;
@@ -73,6 +76,7 @@ function createModel(): StoreModel {
     opSeq: 1,
     events: [],
     pending: new Map(),
+    evictedPendingIds: new Set(),
     calendarOpOrder: [],
     calendarOps: new Map(),
     requestDedupOrder: [],
@@ -81,6 +85,20 @@ function createModel(): StoreModel {
     noteOpOrder: [],
     noteOpSet: new Set(),
   };
+}
+
+function resolveModelPending(model: StoreModel, pending: ModelPending, result: CalendarResult): void {
+  pending.result = result;
+  // Mirrors SQLite `pruneResolvedPending()`: keep newest WINDOW_SIZE resolved rows by creation `seq`,
+  // never evicting open (`result === undefined`) pending entries.
+  const resolvedIds = [...model.pending.values()]
+    .filter(p => p.result !== undefined)
+    .map(p => p.confirmationId);
+  while (resolvedIds.length > WINDOW_SIZE) {
+    const oldestResolvedId = resolvedIds.shift()!;
+    model.pending.delete(oldestResolvedId);
+    model.evictedPendingIds.add(oldestResolvedId);
+  }
 }
 
 function nextOp(model: StoreModel) {
@@ -123,7 +141,8 @@ function assertStoreMatchesModel(model: StoreModel, store: PersonalStore): void 
   const actualEvents = store.allCalendarEvents();
   assert.deepEqual(actualEvents, model.events);
 
-  // Open (unresolved) pending items must never be pruned by sliding window cleanup.
+  // Open (unresolved) pending items must never be pruned by sliding window cleanup,
+  // while evicted resolved pending items must no longer appear in the snapshot.
   const snapshot = store.getCalendarSnapshot();
   for (const [confirmationId, pending] of model.pending) {
     if (pending.result === undefined) {
@@ -133,6 +152,9 @@ function assertStoreMatchesModel(model: StoreModel, store: PersonalStore): void 
       assert.deepEqual(actualPending.event, pending.event);
       assert.deepEqual(actualPending.conflicts, pending.conflicts);
     }
+  }
+  for (const evictedId of model.evictedPendingIds) {
+    assert.equal(snapshot.pending[evictedId], undefined, `Evicted pending ${evictedId} unexpectedly remained in snapshot`);
   }
 }
 
@@ -309,28 +331,29 @@ function deleteEventCommand(targetIndex: number, useMissingId: boolean): StoreCo
 
 function authorizePendingCommand(pendingIndex: number, rollback: boolean): StoreCommand {
   return {
-    check: model => model.pending.size > 0,
+    check: model => model.pending.size > 0 || model.evictedPendingIds.size > 0,
     run(model, store) {
       model.nowMs += 1000;
-      const entries = [...model.pending.values()];
-      const pending = entries[pendingIndex % entries.length];
+      const allIds = [...model.pending.keys(), ...model.evictedPendingIds];
+      const confirmationId = allIds[pendingIndex % allIds.length];
+      const pending = model.pending.get(confirmationId);
       const reqId = `auth-${model.opSeq++}`;
       const convId = 1;
-      const text = `确认重叠 ${pending.confirmationId}`;
+      const text = `确认重叠 ${confirmationId}`;
       const dedupKey = `${convId}:${reqId}`;
 
       const res = store.beginPromptRequest(convId, reqId, text);
       assert.equal(res.status, 'inserted');
-      assert.equal(res.confirmationId, pending.confirmationId);
+      assert.equal(res.confirmationId, confirmationId);
 
-      const shouldChange = pending.result === undefined && !pending.authorized;
+      const shouldChange = pending !== undefined && pending.result === undefined && !pending.authorized;
       assert.equal(res.authorizedChanged, shouldChange);
 
       if (rollback) {
-        store.rollbackPromptRequest(convId, reqId, res.authorizedChanged ? pending.confirmationId : undefined);
+        store.rollbackPromptRequest(convId, reqId, res.authorizedChanged ? confirmationId : undefined);
       } else {
         recordRequestDedup(model, dedupKey, text);
-        if (shouldChange) pending.authorized = true;
+        if (shouldChange && pending) pending.authorized = true;
       }
 
       assertStoreMatchesModel(model, store);
@@ -341,12 +364,31 @@ function authorizePendingCommand(pendingIndex: number, rollback: boolean): Store
 
 function confirmPendingCommand(pendingIndex: number): StoreCommand {
   return {
-    check: model => model.pending.size > 0,
+    check: model => model.pending.size > 0 || model.evictedPendingIds.size > 0,
     run(model, store) {
       model.nowMs += 1000;
-      const entries = [...model.pending.values()];
-      const pending = entries[pendingIndex % entries.length];
+      const allIds = [...model.pending.keys(), ...model.evictedPendingIds];
+      const confirmationId = allIds[pendingIndex % allIds.length];
+      const pending = model.pending.get(confirmationId);
       const op = nextOp(model);
+
+      if (!pending) {
+        // Evicted resolved pending rows must fail cleanly without mutating events.
+        const beforeEvents = structuredClone(model.events);
+        assert.throws(
+          () =>
+            store.runCalendarWrite({
+              updating: false,
+              input: {confirmationId},
+              conversationId: op.conversationId,
+              taskId: op.taskId,
+              callId: op.callId,
+            }),
+          /待确认日程不存在/,
+        );
+        assert.deepEqual(store.allCalendarEvents(), beforeEvents);
+        return;
+      }
 
       const outcome = store.runCalendarWrite({
         updating: Boolean(pending.updateId),
@@ -375,7 +417,7 @@ function confirmPendingCommand(pendingIndex: number): StoreCommand {
         if (!current) {
           const expected: CalendarResult = {status: 'not_found', eventId: pending.updateId};
           assert.deepEqual(outcome, expected);
-          pending.result = expected;
+          resolveModelPending(model, pending, expected);
           recordCalendarOp(model, {
             opKey: op.opKey,
             conversationId: op.conversationId,
@@ -390,7 +432,7 @@ function confirmPendingCommand(pendingIndex: number): StoreCommand {
         }
         if (!eventEqual(current, pending.original)) {
           assert.equal(outcome.status, 'stale');
-          pending.result = outcome;
+          resolveModelPending(model, pending, outcome);
           recordCalendarOp(model, {
             opKey: op.opKey,
             conversationId: op.conversationId,
@@ -439,7 +481,7 @@ function confirmPendingCommand(pendingIndex: number): StoreCommand {
         event: pending.event,
       };
       assert.deepEqual(outcome, expected);
-      pending.result = expected;
+      resolveModelPending(model, pending, expected);
       recordCalendarOp(model, {
         opKey: op.opKey,
         conversationId: op.conversationId,
@@ -574,7 +616,7 @@ describe('personal-store stateful model-based property tests', () => {
           saveNoteCommand(txt, reuse, idx),
         ),
       ],
-      {maxCommands: 30},
+      {maxCommands: 45},
     );
 
     fc.assert(
