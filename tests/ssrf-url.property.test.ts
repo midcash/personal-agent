@@ -366,19 +366,29 @@ describe('SSRF, IP, and URL validator property tests', () => {
     };
 
     // 1. Default mode: every shared hostname & suffix is blocked in CDP subresource patterns and evacuated on redirect.
-    const defaultRun = await runOpenWithRedirect('http://router.home.arpa/admin', false);
-    assert.equal(defaultRun.evacuated, true);
-    assert.equal(defaultRun.payload.ok, false);
-    assert.match(defaultRun.payload.error ?? '', /Blocked browser navigation\/redirect/);
-    for (const host of BLOCKED_HOSTNAMES) {
-      assert.ok(defaultRun.capturedPatterns.includes(`http://${host}/*`), `Missing http pattern for ${host}`);
-      assert.ok(defaultRun.capturedPatterns.includes(`https://${host}/*`), `Missing https pattern for ${host}`);
-      assert.ok(defaultRun.capturedPatterns.includes(`http://${host}:*/*`), `Missing http:port pattern for ${host}`);
-    }
-    for (const suffix of BLOCKED_HOST_SUFFIXES) {
-      assert.ok(defaultRun.capturedPatterns.includes(`http://*${suffix}/*`), `Missing http suffix pattern for ${suffix}`);
-      assert.ok(defaultRun.capturedPatterns.includes(`https://*${suffix}/*`), `Missing https suffix pattern for ${suffix}`);
-      assert.ok(defaultRun.capturedPatterns.includes(`http://*${suffix}:*/*`), `Missing http:port suffix pattern for ${suffix}`);
+    const defaultTargets = [
+      ...[...BLOCKED_HOSTNAMES].map(host => `http://${host}/admin`),
+      ...BLOCKED_HOST_SUFFIXES.map(suffix => `http://sub${suffix}/admin`),
+    ];
+    let checkedDefaultPatterns = false;
+    for (const target of defaultTargets) {
+      const defaultRun = await runOpenWithRedirect(target, false);
+      assert.equal(defaultRun.evacuated, true, `Expected evacuation for ${target}`);
+      assert.equal(defaultRun.payload.ok, false, `Expected rejection for ${target}`);
+      assert.match(defaultRun.payload.error ?? '', /Blocked browser navigation\/redirect/);
+      if (!checkedDefaultPatterns) {
+        checkedDefaultPatterns = true;
+        for (const host of BLOCKED_HOSTNAMES) {
+          assert.ok(defaultRun.capturedPatterns.includes(`http://${host}/*`), `Missing http pattern for ${host}`);
+          assert.ok(defaultRun.capturedPatterns.includes(`https://${host}/*`), `Missing https pattern for ${host}`);
+          assert.ok(defaultRun.capturedPatterns.includes(`http://${host}:*/*`), `Missing http:port pattern for ${host}`);
+        }
+        for (const suffix of BLOCKED_HOST_SUFFIXES) {
+          assert.ok(defaultRun.capturedPatterns.includes(`http://*${suffix}/*`), `Missing http suffix pattern for ${suffix}`);
+          assert.ok(defaultRun.capturedPatterns.includes(`https://*${suffix}/*`), `Missing https suffix pattern for ${suffix}`);
+          assert.ok(defaultRun.capturedPatterns.includes(`http://*${suffix}:*/*`), `Missing http:port suffix pattern for ${suffix}`);
+        }
+      }
     }
 
     // 2. allowPrivateUrls: true still blocks every shared cloud metadata hostname in CDP patterns and runtime redirects.

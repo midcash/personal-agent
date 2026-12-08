@@ -185,14 +185,16 @@ describe('calendar-time property tests', () => {
 
   test('resolveWhen is total on arbitrary and boundary-year structured inputs and enforces duration conservation and mutual exclusion', () => {
     // Explicit 0000/9999 boundary-year regressions: never throw uncaught and never emit unparseable 6-digit years.
-    for (const edgeCase of [
-      {date: '-000001-01', time: '10:00'},
-      {date: '9999-12-31', time: '23:30', durationMinutes: 60},
-      {absolute: '0000-01-01T01:00:00+14:00', durationMinutes: 10},
-      {absolute: '9999-12-31T20:00:00Z'},
-    ]) {
-      const res = resolveWhen(edgeCase, Date.parse('2026-12-07T00:00:00Z'), DEFAULT_TIME_ZONE);
+    for (const [edgeCase, nowMs, expectedReason] of [
+      [{date: '-000001-01', time: '10:00'}, Date.parse('2026-12-07T00:00:00Z'), '日期格式无效'],
+      [{date: '9999-12-31', time: '23:30', durationMinutes: 60}, Date.parse('2026-12-07T00:00:00Z'), '日期时间无效'],
+      [{absolute: '0000-01-01T01:00:00+14:00', durationMinutes: 10}, Date.parse('2026-12-07T00:00:00Z'), '日期时间无效'],
+      [{absolute: '9999-12-31T20:00:00Z'}, Date.parse('2026-12-07T00:00:00Z'), '日期时间无效'],
+      [{day: 'tomorrow', time: '10:00'}, Date.parse('9999-12-31T10:00:00+08:00'), '日期时间无效'],
+    ] as const) {
+      const res = resolveWhen(edgeCase, nowMs, DEFAULT_TIME_ZONE);
       assert.equal(res.ok, false, `Expected out-of-range year spec ${JSON.stringify(edgeCase)} to fail gracefully`);
+      if (!res.ok) assert.equal(res.reason, expectedReason);
     }
 
     // 1. Totality: both arbitrary values and domain-shaped fuzzy records (including extreme years) must never throw

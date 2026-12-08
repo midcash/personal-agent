@@ -102,6 +102,7 @@ export function resolveWhen(input: unknown, nowMs = Date.now(), timeZone = DEFAU
       const todayIso = clock.format(nowMs).slice(0, 10);
       if (!/^\d{4}-\d{2}-\d{2}$/.test(todayIso)) return {ok: false, reason: '日期时间无效'};
       date = addDays(todayIso, DAY_OFFSETS[spec.day]);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return {ok: false, reason: '日期时间无效'};
     } else if (spec.date !== undefined) {
       if (typeof spec.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(spec.date)) return {ok: false, reason: '日期格式无效'};
       const parsed = Date.parse(spec.date);
@@ -123,15 +124,15 @@ export function resolveWhen(input: unknown, nowMs = Date.now(), timeZone = DEFAU
   let startMs: number;
   try {
     startMs = instant(start);
-  } catch (error) {
-    return {ok: false, reason: error instanceof Error ? error.message : String(error)};
+  } catch {
+    return {ok: false, reason: '日期时间无效'};
   }
   if (durationMs === undefined) return {ok: true, start};
   const end = clock.format(startMs + durationMs);
   try {
     instant(end);
-  } catch (error) {
-    return {ok: false, reason: error instanceof Error ? error.message : String(error)};
+  } catch {
+    return {ok: false, reason: '日期时间无效'};
   }
   return {ok: true, start, end};
 }
