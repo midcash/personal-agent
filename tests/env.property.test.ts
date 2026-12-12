@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {describe, test} from 'node:test';
+import {describe, test} from 'vitest';
 import fc from 'fast-check';
-import {ALLOWED_ENV_KEYS, loadEnv, parseHostOptions} from '../durable_mvp/env.ts';
+import {ALLOWED_ENV_KEYS, loadEnv, parseHostOptions} from '../src/core/env.ts';
 import {pbtParams} from './pbt-config.ts';
 
 const ALLOWED_LIST = [...ALLOWED_ENV_KEYS];

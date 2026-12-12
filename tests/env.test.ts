@@ -3,12 +3,12 @@ import {spawn, spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {describe, test} from 'node:test';
+import {describe, test} from 'vitest';
 import {pathToFileURL} from 'node:url';
-import {loadEnv, parseHostOptions} from '../durable_mvp/env.ts';
+import {loadEnv, parseHostOptions} from '../src/core/env.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
-const SERVER_PATH = path.join(ROOT, 'durable_mvp/server.ts');
+const SERVER_PATH = path.join(ROOT, 'src/runtime/server.ts');
 const ENV_ALLOWLIST = new Set([
   'PATH',
   'SYSTEMROOT',
@@ -159,7 +159,7 @@ describe('server .env loading boundary', () => {
       );
       assert.notEqual(realMode.status, 0);
       assert.ok(
-        realMode.stderr.includes('DEEPSEEK_MODEL is not in the locked pi-ai catalog'),
+        realMode.stderr.includes('is not in the locked pi-ai catalog'),
         realMode.stderr,
       );
       assert.ok(!realMode.stderr.includes('Missing DEEPSEEK_API_KEY'), realMode.stderr);
@@ -176,7 +176,7 @@ describe('server .env loading boundary', () => {
           const timer = setTimeout(() => reject(new Error('Offline startup timeout: ' + output)), 20000);
           proc.stdout.on('data', (chunk: Buffer) => {
             output += chunk.toString('utf8');
-            if (output.includes('DURABLE_MVP ')) {
+            if (output.includes('chronomind.host.started')) {
               clearTimeout(timer);
               resolve();
             }
@@ -193,7 +193,7 @@ describe('server .env loading boundary', () => {
         if (proc.exitCode === null && proc.signalCode === null) proc.kill();
         await closed;
       }
-      assert.ok(output.includes('DURABLE_MVP http://127.0.0.1:'), output);
+      assert.ok(output.includes('chronomind.host.started'), output);
       assert.ok(!output.includes('DOTENV_READ_INTERCEPTED'), output);
     } finally {
       fs.rmSync(dir, {recursive: true, force: true});

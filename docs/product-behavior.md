@@ -1,31 +1,11 @@
-# 已确认的目标行为与验收场景
+# ChronoMind Harness 验收基线
 
-产品正朝 Personal Agent 方向演进，当前聚焦已确认的个人日程目标（S01–S05：S01–S04 于 2026-11-05 由用户确认，S05 于 2026-11-06 确认；S01 的默认时区于 2026-11-06 由用户改为固定 UTC+8）。原保留的差旅子能力（B01–B12）已按 [ADR 003](adr/003-retire-travel-and-unify-node.md) 正式退役。目标不等于已经完成真实模型验收。
+本文档记录 ChronoMind Harness 的阶段验收目标（与 7 个 PR 切分一一对应）：
 
-## 日程验收场景
-
-### S01 会话创建与展示
-
-通过会话创建标题、日期及起止时间明确的单次日程，前端日历对应位置出现。默认采用用户于 2026-11-06 改定的固定 UTC+8 时区（+08:00），允许用户明确指定其他时区；页面统一按 UTC+8 显示并使用中文。缺少标题、日期或起止时间先追问，不擅自补全时长。
-
-### S02 查询与恢复
-
-通过会话查询能读取同一条日程。刷新页面、重启服务后，会话与日程仍保留，日历显示一致。
-
-### S03 重试不重复创建
-
-同一次请求重试、工具恢复重放或重复确认，不重复创建同一条日程。
-
-### S04 重叠先确认
-
-新增日程与已有日程重叠时，寻求用户确认；未确认前不创建，也不自动调整已有日程。
-
-### S05 会话修改、删除与改期
-
-用户于 2026-11-06 确认：通过会话删除指定日程、修改指定日程内容，并组合工具调整日期（例如明天推迟至后天）。先查询定位，匹配不唯一时追问；未指定的内容保留。改期优先直接修改，避免先删后建失败造成数据丢失；修改产生重叠时沿用确认要求。真实模型对话验收与离线工具验证分别报告。
-
-## 验收原则
-
-- S01–S05 定义当前个人日程核心闭环的目标业务行为，不代表当前产品已经完成真实模型全量验收。
-- 实现任务应明确本次覆盖哪些场景、可观察的成功结果及未覆盖范围。
-- 技术架构和实现顺序由单独批准的实施任务确定；不得因为当前代码或历史方案存在某种机制，就改变上述业务语义。
+- **PR 1（当前分支）**：清场旧桌宠、`ego_browser` 与本地假库日历；确立 `src/core → src/adapters → src/control-plane → src/runtime` 四层单向架构；接入 `zod`、`bottleneck`、`cockatiel`、标准 OTel GenAI 埋点（默认 Langfuse Cloud 免费版 / 可切本地 Phoenix）、DeepSeek 快/强双模型、双路检索（Tavily 优先 + 免费多引擎 SSRF 抓取降级）及飞书/Notion 外部端口契约与 Mock Adapters；`npm run check` 全门禁通过。
+- **PR 2**：三层偏好（硬偏好 + 软风格 + HITL 行为反思提案）、DAG 环/粒度校验、纯代码空闲槽预计算 + Constraint Policy Guard 自修复 + 写前 TOCTOU 二次冲突复核。
+- **PR 3**：弹性 Durable 状态机、乐观锁防重放、休眠聚合补偿、飞书单聊双通道焦点路由（防串台）与 `event_id` 去重网关。
+- **PR 4**：L0/L1 DAG 切片/L2 动态 Compaction 三层 Context Engineering、阶段化 `SKILL.md` 与只读阶段 Scoped MCP 工具隔离、Gap-Aware 溯源检索与 Notion 429 降级补偿。
+- **PR 5**：费曼二元验收（`PASS` / `PARTIAL`）、Notion 两阶段幂等落盘、Harness 硬熔断与 30 次 `SIGKILL` 故障注入验证。
+- **PR 6**：3 视图专属 Local Web Console（只读 DAG 与偏好审批、Durable Checkpoint Time-Travel Fork + Trace 外链、一键 Fault Injection）。
+- **PR 7**：60/40 Dev/Held-out 切分的 Vitest + Promptfoo 分层 Eval、3 组消融实验（含强 Prefix Cache 规模梯度拐点）与 Bad Case 归因报告。

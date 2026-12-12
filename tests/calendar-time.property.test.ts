@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {describe, test} from 'node:test';
+import {describe, test} from 'vitest';
 import fc from 'fast-check';
 import {
   DEFAULT_TIME_ZONE,
@@ -9,7 +9,7 @@ import {
   range,
   resolveWhen,
   zonedClock,
-} from '../durable_mvp/calendar-time.ts';
+} from '../src/core/calendar-time.ts';
 import {pbtParams} from './pbt-config.ts';
 
 const FIXED_ZONES = ['Etc/GMT-8', 'UTC', 'Asia/Tokyo', 'Asia/Kolkata', 'Asia/Kathmandu'] as const;

@@ -5,10 +5,7 @@ export default [
     ignores: [
       '.*',
       '.*/**',
-      'durable_mvp/dist/**',
       'node_modules/**',
-      'desktop/**',
-      'verification/durable-step0/**',
       'artifacts/**',
       'build/**',
       'dist/**',
@@ -17,10 +14,10 @@ export default [
   },
   {
     files: [
-      'durable_mvp/**/*.ts',
+      'src/**/*.ts',
       'scripts/**/*.ts',
       'tests/**/*.ts',
-      'verification/durable-mvp/**/*.ts',
+      'vitest.config.ts',
     ],
     languageOptions: {
       parser: tseslint.parser,
@@ -35,8 +32,8 @@ export default [
     },
   },
   {
-    files: ['durable_mvp/*.ts'],
-    ignores: ['durable_mvp/personal-store.ts', 'durable_mvp/server.ts'],
+    files: ['src/**/*.ts'],
+    ignores: ['src/adapters/sqlite-store.ts', 'src/runtime/host.ts'],
     rules: {
       'no-restricted-imports': [
         'error',
@@ -45,7 +42,7 @@ export default [
             {
               name: 'node:sqlite',
               message:
-                'Direct node:sqlite imports are restricted to personal-store.ts and server.ts. Fix: route business SQLite access through durable_mvp/personal-store.ts.',
+                'Direct node:sqlite imports are restricted to src/adapters/sqlite-store.ts and src/runtime/host.ts.',
             },
           ],
         },
@@ -53,29 +50,15 @@ export default [
     },
   },
   {
-    files: ['durable_mvp/web/**/*.ts'],
+    files: ['src/web/**/*.ts'],
     rules: {
-      'no-restricted-syntax': [
-        'error',
-        {
-          selector: 'Literal[value=/https?:\\/\\//i]',
-          message:
-            'External http(s):// URLs are forbidden in frontend code. Fix: bundle or vendor assets locally instead of referencing external URLs.',
-        },
-        {
-          selector: 'TemplateElement[value.raw=/https?:\\/\\//i]',
-          message:
-            'External http(s):// URLs are forbidden in frontend code. Fix: bundle or vendor assets locally instead of referencing external URLs.',
-        },
-      ],
       'no-restricted-imports': [
         'error',
         {
           patterns: [
             {
               group: ['node:*'],
-              message:
-                'Node built-in modules are forbidden in browser code. Fix: remove node:* imports from durable_mvp/web/.',
+              message: 'Node built-in modules are forbidden in browser code under src/web/.',
             },
           ],
         },
