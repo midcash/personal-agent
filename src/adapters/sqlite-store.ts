@@ -180,9 +180,14 @@ export function openControlPlaneStore(
   const idempotencyRetentionWindow = options.idempotencyRetentionWindow ?? IDEMPOTENCY_RETENTION_WINDOW;
 
   const db = new DatabaseSync(dbPath);
-  db.exec('PRAGMA journal_mode=WAL');
-  db.exec('PRAGMA busy_timeout=5000');
-  db.exec(SCHEMA_SQL);
+  try {
+    db.exec('PRAGMA journal_mode=WAL');
+    db.exec('PRAGMA busy_timeout=5000');
+    db.exec(SCHEMA_SQL);
+  } catch (error) {
+    db.close();
+    throw error;
+  }
 
   const nowIso = () => nowInDefaultZone(now());
 

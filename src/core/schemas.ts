@@ -1,4 +1,5 @@
 import {z} from 'zod';
+import {range} from './calendar-time.ts';
 
 const HHMM_REGEX = /^([01]\d|2[0-3]):[0-5]\d$/;
 const ISO_OFFSET_REGEX = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
@@ -121,10 +122,16 @@ export const CalendarEventSchema = z.object({
   id: z.string().min(1),
   calendarId: z.string().min(1),
   title: z.string().trim().min(1),
-  start: z.string().regex(ISO_OFFSET_REGEX),
-  end: z.string().regex(ISO_OFFSET_REGEX),
+  start: z.string(),
+  end: z.string(),
   timeZone: z.string().min(1).default('Etc/GMT-8'),
   description: z.string().optional(),
+}).superRefine(({start, end}, ctx) => {
+  try {
+    range(start, end);
+  } catch (error) {
+    ctx.addIssue({code: 'custom', message: error instanceof Error ? error.message : '日期时间无效'});
+  }
 });
 
 export type CalendarEvent = z.infer<typeof CalendarEventSchema>;

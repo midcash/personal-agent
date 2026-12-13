@@ -22,10 +22,14 @@ import {
 } from '../core/schemas.ts';
 import {ExternalRateLimitError} from './resilience.ts';
 
-function overlapsWindow(event: CalendarEvent, window: CalendarTimeWindow): boolean {
-  const [evStart, evEnd] = range(event.start, event.end);
+function listEventsInWindow(events: Iterable<CalendarEvent>, window: CalendarTimeWindow): CalendarEvent[] {
   const [winStart, winEnd] = range(window.startIso, window.endIso);
-  return evStart < winEnd && evEnd > winStart;
+  const snapshots: CalendarEvent[] = [];
+  for (const event of events) {
+    const [evStart, evEnd] = range(event.start, event.end);
+    if (evStart < winEnd && evEnd > winStart) snapshots.push({...event});
+  }
+  return snapshots;
 }
 
 /**
@@ -48,24 +52,22 @@ export class MockFeishuCalendarAdapter implements FeishuCalendarPort {
   /** Test helper to simulate external meetings arriving in the user's read-only primary calendar. */
   seedPrimaryEvent(event: Omit<CalendarEvent, 'calendarId'>): CalendarEvent {
     const valid = CalendarEventSchema.parse({...event, calendarId: this.primaryCalendarId});
-    range(valid.start, valid.end);
     this.primaryEvents.set(valid.id, valid);
-    return valid;
+    return {...valid};
   }
 
   async listPrimaryEvents(window: CalendarTimeWindow): Promise<CalendarEvent[]> {
-    return [...this.primaryEvents.values()].filter(ev => overlapsWindow(ev, window));
+    return listEventsInWindow(this.primaryEvents.values(), window);
   }
 
   async listStudyEvents(window: CalendarTimeWindow): Promise<CalendarEvent[]> {
-    return [...this.studyEvents.values()].filter(ev => overlapsWindow(ev, window));
+    return listEventsInWindow(this.studyEvents.values(), window);
   }
 
   async createStudyEvent(input: CreateStudyEventInput): Promise<CalendarEvent> {
     const cached = this.idempotencyCache.get(input.idempotencyKey);
-    if (cached && cached !== 'DELETED') return cached;
+    if (cached && cached !== 'DELETED') return {...cached};
 
-    range(input.start, input.end);
     const created = CalendarEventSchema.parse({
       id: `study-ev-${randomUUID().slice(0, 8)}`,
       calendarId: this.studyCalendarId,
@@ -77,7 +79,7 @@ export class MockFeishuCalendarAdapter implements FeishuCalendarPort {
     });
     this.studyEvents.set(created.id, created);
     this.idempotencyCache.set(input.idempotencyKey, created);
-    return created;
+    return {...created};
   }
 
   async updateStudyEvent(
@@ -86,7 +88,7 @@ export class MockFeishuCalendarAdapter implements FeishuCalendarPort {
     idempotencyKey: string,
   ): Promise<CalendarEvent> {
     const cached = this.idempotencyCache.get(idempotencyKey);
-    if (cached && cached !== 'DELETED') return cached;
+    if (cached && cached !== 'DELETED') return {...cached};
 
     if (this.primaryEvents.has(eventId)) {
       throw new Error('Forbidden: cannot mutate events in the read-only primary calendar');
@@ -101,10 +103,9 @@ export class MockFeishuCalendarAdapter implements FeishuCalendarPort {
       end: patch.end ?? existing.end,
       description: patch.description ?? existing.description,
     });
-    range(updated.start, updated.end);
     this.studyEvents.set(eventId, updated);
     this.idempotencyCache.set(idempotencyKey, updated);
-    return updated;
+    return {...updated};
   }
 
   async deleteStudyEvent(eventId: string, idempotencyKey: string): Promise<void> {

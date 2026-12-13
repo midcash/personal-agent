@@ -5,7 +5,7 @@
 ## 服务端四层拓扑（`src/`）
 
 - **L0 基础与协议层（`src/core/`，不依赖 L1–L3）**：
-  - `src/core/calendar-time.ts`：固定 UTC+8（`Etc/GMT-8`）时钟、时区校验与相对日期解析。
+  - `src/core/calendar-time.ts`：固定 UTC+8（`Etc/GMT-8`）时钟、时区校验与相对日期解析。日历事件与查询范围共用毫秒精度的时间区间校验。
   - `src/core/env.ts`：白名单 `.env` 字面量加载与 CLI 参数 `zod` 校验。
   - `src/core/documents.ts`：`pi-durable` 会话元信息、模型切换与 Alarm 持久化文档定义。
   - `src/core/schemas.ts`：领域 `zod` 强契约（硬偏好、软风格、行为反思提案、Notion 双库、学习任务、日历事件与检索命中）。
@@ -13,16 +13,16 @@
 - **L1 适配器与基础设施层（`src/adapters/`，仅依赖 L0）**：
   - `src/adapters/sqlite-store.ts`：唯一业务 `node:sqlite` 读写入口（任务状态、幂等账本、持久化补偿队列、`feishu_event_dedup`、知识 DAG 快照、用户偏好与提案）。
   - `src/adapters/resilience.ts`：基于 `bottleneck`（令牌桶）与 `cockatiel`（指数退避/熔断）的进程内瞬时保护。
-  - `src/adapters/telemetry.ts`：标准 OpenTelemetry GenAI 埋点（OTLP/HTTP 默认直连 Langfuse Cloud 免费版，可切换本地 Arize Phoenix，测试支持内存 Span 捕获）。
+  - `src/adapters/telemetry.ts`：宿主独立的 OpenTelemetry Tracer、模型流与工具执行埋点、OTLP/HTTP 后端选择及内存 Span 捕获。
   - `src/adapters/models.ts`：DeepSeek 快/强两档模型（`deepseek-flash` / `deepseek-v4-pro`）与离线 `faux` 合成模型装配。
   - `src/adapters/web-tools.ts`：免费多引擎公开搜索与带防 DNS-rebinding SSRF 防护的 `web_fetch`。
-  - `src/adapters/search-provider.ts`：双路检索适配（配置 `TAVILY_API_KEY` 优先 Tavily，未配置/失败自动降级 `web-tools`）。
+  - `src/adapters/search-provider.ts`：双路检索适配（调用方传入 `tavilyApiKey` 时优先 Tavily，未配置或失败时降级到 `web-tools`）。
   - `src/adapters/mocks.ts`：飞书日历（含主日历只读隔离）、飞书消息、Notion 双库（支持 429 故障注入）Mock Adapters。
 - **L2 控制面层（`src/control-plane/`，仅依赖 L0–L1）**：
   - `src/control-plane/foundation-agent.ts`：基于 `pi-durable` 的持久化 Alarm 原语与基础 Extension（PR 2–5 将在此层增量接入偏好排期/TOCTOU、弹性状态机/焦点路由、Context Engineering 与费曼验收）。
 - **L3 运行时与宿主层（`src/runtime/`，仅依赖 L0–L2）**：
-  - `src/runtime/host.ts`：`pi-durable` 宿主组装、`LocalSqliteRuntimeAdapter` / `CloudflareDoRuntimeAdapter` 抽象、`host.lock.sqlite` OS 级排他锁与优雅停机。
-  - `src/runtime/server.ts`：CLI 启动入口。
+  - `src/runtime/host.ts`：为 Harness、控制库与提示词注入同一实例时钟，管理 `host.lock.sqlite` 排他锁和资源释放。会话默认使用本地 SQLite 和 Harness 定时器。可通过 `runtimeAdapter` 注入 Storage 与 `onWake`，由平台设置或取消 Alarm，到期调用 `Harness.resume()`。当前控制库与宿主锁仍在本地，未部署 Cloudflare DO。
+  - `src/runtime/server.ts`：CLI 启动入口。进程级断网限制只在独立离线 CLI 中安装，嵌入式宿主在模型、工具和导出器边界限制联网。
 
 ## 关键静态约束
 

@@ -1,10 +1,13 @@
 import {
+  ProxyTracerProvider,
+  SpanKind,
   SpanStatusCode,
-  trace,
   type Attributes,
   type Span,
   type Tracer,
 } from '@opentelemetry/api';
+import type {AssistantMessageEventStream} from '@earendil-works/pi-ai';
+import type {ToolRegistration} from '@earendil-works/pi-durable';
 import {OTLPTraceExporter} from '@opentelemetry/exporter-trace-otlp-http';
 import {resourceFromAttributes} from '@opentelemetry/resources';
 import {
@@ -25,33 +28,45 @@ export interface OtlpConfig {
   readonly headers: Record<string, string>;
 }
 
-/**
- * Resolve OTLP exporter configuration from environment variables.
- * Defaults to Langfuse Cloud v4 OTLP when LANGFUSE_SECRET_KEY is configured,
- * or accepts any custom OTLP endpoint (such as local Arize Phoenix).
- */
+// The JS exporter's explicit URL is signal-specific, even for an OTLP base URL.
+function traceTarget(configured?: string) {
+  const url = new URL(configured?.trim() || DEFAULT_LANGFUSE_OTLP_ENDPOINT);
+  if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) {
+    throw new Error('Expected an HTTP(S) OTEL_EXPORTER_OTLP_ENDPOINT without credentials');
+  }
+  const configuredBase = url.pathname.replace(/\/+$/, '').replace(/\/v1\/traces$/, '');
+  const cloud = url.protocol === 'https:' && /^(?:(?:us|jp|hipaa)\.)?cloud\.langfuse\.com$/.test(url.host);
+  const base = cloud && !configuredBase ? '/api/public/otel' : configuredBase;
+  const local = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
+  const langfuse = (cloud || local) && base === '/api/public/otel';
+  url.pathname = base + '/v1/traces';
+  url.hash = '';
+  return {langfuse, endpoint: url.href, uiBase: langfuse ? url.origin : url.origin + base};
+}
+
 export function resolveOtlpConfig(
   env: Record<string, string | undefined> = process.env,
 ): OtlpConfig {
   const secretKey = env.LANGFUSE_SECRET_KEY?.trim();
   const projectId = env.LANGFUSE_PROJECT_ID?.trim();
-  const customEndpoint = env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim();
-
-  if (secretKey) {
-    const endpoint = customEndpoint || DEFAULT_LANGFUSE_OTLP_ENDPOINT;
-    const headers: Record<string, string> = {
+  const {endpoint, langfuse} = traceTarget(env.OTEL_EXPORTER_OTLP_ENDPOINT);
+  if (!langfuse) {
+    return {enabled: true, backend: 'phoenix-or-custom', endpoint, headers: {}};
+  }
+  if (!secretKey && !projectId) {
+    return {enabled: false, backend: 'disabled', headers: {}};
+  }
+  if (!secretKey || !projectId) {
+    throw new Error('Langfuse requires both LANGFUSE_SECRET_KEY and LANGFUSE_PROJECT_ID');
+  }
+  return {
+    enabled: true, backend: 'langfuse', endpoint,
+    headers: {
       Authorization: `Bearer ${secretKey}`,
+      'langfuse-project-id': projectId,
       'x-langfuse-ingestion-version': '4',
-    };
-    if (projectId) headers['langfuse-project-id'] = projectId;
-    return {enabled: true, backend: 'langfuse', endpoint, headers};
-  }
-
-  if (customEndpoint && customEndpoint !== DEFAULT_LANGFUSE_OTLP_ENDPOINT) {
-    return {enabled: true, backend: 'phoenix-or-custom', endpoint: customEndpoint, headers: {}};
-  }
-
-  return {enabled: false, backend: 'disabled', headers: {}};
+    },
+  };
 }
 
 export function buildExternalTraceUrl(
@@ -59,19 +74,10 @@ export function buildExternalTraceUrl(
   env: Record<string, string | undefined> = process.env,
 ): string | null {
   if (!traceId.trim()) return null;
+  const {langfuse, uiBase} = traceTarget(env.OTEL_EXPORTER_OTLP_ENDPOINT);
+  if (!langfuse) return `${uiBase}/traces/${encodeURIComponent(traceId)}`;
   const projectId = env.LANGFUSE_PROJECT_ID?.trim();
-  if (projectId) {
-    const base = (env.OTEL_EXPORTER_OTLP_ENDPOINT || DEFAULT_LANGFUSE_OTLP_ENDPOINT).replace(
-      /\/api\/public\/otel\/?$/,
-      '',
-    );
-    return `${base}/project/${encodeURIComponent(projectId)}/traces/${encodeURIComponent(traceId)}`;
-  }
-  const custom = env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim();
-  if (custom && custom !== DEFAULT_LANGFUSE_OTLP_ENDPOINT) {
-    return `${custom.replace(/\/v1\/traces\/?$/, '')}/traces/${encodeURIComponent(traceId)}`;
-  }
-  return null;
+  return projectId ? `${uiBase}/project/${encodeURIComponent(projectId)}/traces/${encodeURIComponent(traceId)}` : null;
 }
 
 export interface TelemetryRuntime {
@@ -90,7 +96,6 @@ export interface InitTelemetryOptions {
 
 export function createTelemetry(options: InitTelemetryOptions = {}): TelemetryRuntime {
   const requested = options.mode ?? 'auto';
-  const otlp = resolveOtlpConfig(options.env);
   const resource = resourceFromAttributes({'service.name': SERVICE_NAME});
 
   if (requested === 'memory') {
@@ -111,7 +116,8 @@ export function createTelemetry(options: InitTelemetryOptions = {}): TelemetryRu
     };
   }
 
-  if (requested === 'auto' && otlp.enabled && otlp.endpoint) {
+  const otlp = requested === 'auto' ? resolveOtlpConfig(options.env) : undefined;
+  if (otlp?.enabled && otlp.endpoint) {
     const exporter = new OTLPTraceExporter({
       url: otlp.endpoint,
       headers: otlp.headers,
@@ -120,7 +126,6 @@ export function createTelemetry(options: InitTelemetryOptions = {}): TelemetryRu
       resource,
       spanProcessors: [new BatchSpanProcessor({exporter})],
     });
-    trace.setGlobalTracerProvider(provider);
     return {
       tracer: provider.getTracer(SERVICE_NAME),
       mode: 'otlp',
@@ -134,12 +139,78 @@ export function createTelemetry(options: InitTelemetryOptions = {}): TelemetryRu
   }
 
   return {
-    tracer: trace.getTracer(SERVICE_NAME),
+    tracer: new ProxyTracerProvider().getTracer(SERVICE_NAME),
     mode: 'noop',
     backend: 'disabled',
     getFinishedSpans: () => [],
     resetMemorySpans: () => {},
     shutdown: async () => {},
+  };
+}
+
+// Actual requests may carry private prompts, tool arguments, URLs or provider errors.
+// Export only bounded metadata and counters, including on a failed stream or tool.
+function endOperation(span: Span, failure?: string): void {
+  if (failure) span.setAttribute('error.type', failure);
+  span.setStatus({code: failure ? SpanStatusCode.ERROR : SpanStatusCode.OK});
+  span.end();
+}
+
+export function traceModelStream(
+  tracer: Tracer | undefined,
+  model: {provider: string; id: string},
+  start: () => AssistantMessageEventStream,
+): AssistantMessageEventStream {
+  if (!tracer) return start();
+  const span = tracer.startSpan(`chat ${model.id}`, {
+    kind: SpanKind.CLIENT,
+    attributes: {
+      'gen_ai.operation.name': 'chat',
+      'gen_ai.provider.name': model.provider,
+      'gen_ai.system': model.provider,
+      'gen_ai.request.model': model.id,
+    },
+  });
+  try {
+    const stream = start();
+    // result() observes completion without draining the consumer's event iterator.
+    void stream.result().then(({usage, stopReason, responseModel, model}) => {
+      const input = usage.input + usage.cacheRead + usage.cacheWrite;
+      span.setAttributes({
+        'gen_ai.response.model': responseModel ?? model,
+        'gen_ai.response.finish_reasons': [stopReason],
+        'gen_ai.usage.input_tokens': input,
+        'gen_ai.usage.output_tokens': usage.output,
+        'gen_ai.usage.cache_read.input_tokens': usage.cacheRead,
+        'gen_ai.usage.cache_creation.input_tokens': usage.cacheWrite,
+        'chronomind.cache_hit_ratio': input ? usage.cacheRead / input : 0,
+        'chronomind.cost_usd': usage.cost.total,
+      });
+      endOperation(span, stopReason === 'error' || stopReason === 'aborted' ? stopReason : undefined);
+    }, () => endOperation(span, 'stream_error'));
+    return stream;
+  } catch (error) {
+    endOperation(span, 'request_error');
+    throw error;
+  }
+}
+
+export function traceTool(tracer: Tracer, tool: ToolRegistration): ToolRegistration {
+  return {
+    ...tool,
+    async execute(args, api, context) {
+      const span = tracer.startSpan(`execute_tool ${tool.name}`, {
+        attributes: {'gen_ai.operation.name': 'execute_tool', 'gen_ai.tool.name': tool.name},
+      });
+      try {
+        const result = await tool.execute(args, api, context);
+        endOperation(span, result.isError ? 'tool_error' : undefined);
+        return result;
+      } catch (error) {
+        endOperation(span, 'tool_error');
+        throw error;
+      }
+    },
   };
 }
 

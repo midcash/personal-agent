@@ -1,23 +1,16 @@
 // IANA's Etc/GMT sign is reversed: Etc/GMT-8 is the fixed UTC+8 used across the project.
 export const DEFAULT_TIME_ZONE = 'Etc/GMT-8';
-// Test-only clock override: the production default stays Date.now(). Tests may pin the
-// clock through the server's --now-file argument without changing production behavior.
-let nowProvider = () => Date.now();
 export function currentTimeMs() {
-  return nowProvider();
-}
-
-export function setNowProvider(provider: () => number) {
-  nowProvider = provider;
+  return Date.now();
 }
 // Prompts resolve relative dates in DEFAULT_TIME_ZONE, so "now" must carry the same fixed +08:00 offset:
 // a UTC timestamp would name the previous calendar date between 16:00 and 24:00 UTC.
-export function nowInDefaultZone(ms = nowProvider()) {
+export function nowInDefaultZone(ms = currentTimeMs()) {
   return new Date(ms + 8 * 3600 * 1000).toISOString().replace('Z', '+08:00');
 }
 // Require explicit offsets; reject invalid dates instead of silently normalizing them.
 export function instant(value: unknown) {
-  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(Z|[+-]\d{2}:\d{2})$/.test(value)) throw new Error('请提供含时区偏移的完整日期时间');
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/.test(value)) throw new Error('请提供含时区偏移的完整日期时间');
   const date = value.slice(0, 10);
   const dateMs = Date.parse(date);
   if (!Number.isFinite(dateMs) || new Date(dateMs).toISOString().slice(0, 10) !== date || !Number.isFinite(Date.parse(value)) ||
@@ -41,17 +34,20 @@ export function zonedClock(timeZone: string) {
     const sign = match[1] === '-' ? -1 : 1;
     return sign * (Number(match[2]) * 3600 + Number(match[3]) * 60 + Number(match[4] ?? 0)) * 1000;
   };
+  const wallIso = (ms: number) => new Date(ms).toISOString().replace(/(?:\.000)?Z$/, '');
   const format = (ms: number) => {
     const off = offsetOf(ms);
-    const localMs = Math.floor(ms / 1000) * 1000 + parseOffsetMs(off);
-    return new Date(localMs).toISOString().replace(/\.\d{3}Z$/, off);
+    const localMs = ms + parseOffsetMs(off);
+    return wallIso(localMs) + off;
   };
   const resolve = (wall: string) => {
     const utc = instant(wall + 'Z');
     // Check offsets on either side of a possible clock change.
     const day = 86400000;
     const offsets = new Set([offsetOf(utc - day), offsetOf(utc + day)]);
-    const matches = [...offsets].map(offset => wall + offset)
+    // Round-trip the same canonical fraction (.1 and .100 are the same wall time).
+    const normalized = wallIso(utc);
+    const matches = [...offsets].map(offset => normalized + offset)
       .filter(value => format(instant(value)) === value);
     if (matches.length !== 1) throw new Error('该本地时间不存在或有歧义，请提供明确的时区偏移');
     return matches[0];
@@ -92,7 +88,7 @@ export function resolveWhen(input: unknown, nowMs = Date.now(), timeZone = DEFAU
     start = clock.format(nowMs + spec.offsetMinutes * 60000);
   } else if (spec.absolute !== undefined) {
     try {
-      start = typeof spec.absolute === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(spec.absolute)
+      start = typeof spec.absolute === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?$/.test(spec.absolute)
         ? clock.resolve(spec.absolute) : clock.format(instant(spec.absolute));
     } catch (error) {
       return {ok: false, reason: error instanceof Error ? error.message : String(error)};

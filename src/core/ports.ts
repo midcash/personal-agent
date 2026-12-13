@@ -1,4 +1,4 @@
-import type {Storage} from '@earendil-works/pi-durable';
+import type {Storage, Wake} from '@earendil-works/pi-durable';
 import type {
   CalendarEvent,
   MasteredItem,
@@ -128,5 +128,11 @@ export interface SearchProviderPort {
 export interface DurableRuntimeAdapter {
   readonly kind: 'local-sqlite' | 'cloudflare-do';
   openStorage(): Promise<Storage>;
+  /**
+   * Omit to keep pi-durable's local timers. External runtimes arm/cancel their
+   * alarm from this snapshot and call Harness.resume() when the alarm fires.
+   */
+  onWake?(wake: Wake): void;
+  /** Release adapter resources. The Harness owns the opened Storage. */
   close(): Promise<void>;
 }

@@ -10,6 +10,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "check": "node scripts/check.ts",
+    "check:real": "node scripts/check-real.ts",
     "start": "node src/runtime/server.ts",
     "start:deepseek": "node src/runtime/server.ts --mode deepseek"
   },

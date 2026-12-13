@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import {describe, test} from 'vitest';
+import {nowInDefaultZone} from '../src/core/calendar-time.ts';
 import {
+  CalendarEventSchema,
   DEFAULT_HARD_PREFERENCES,
   HardPreferencesSchema,
   ToLearnItemSchema,
@@ -57,6 +59,60 @@ describe('core zod schemas', () => {
 });
 
 describe('external port mocks and resilience', () => {
+  test('both calendars reject malformed, empty and inverted windows even with no events', async () => {
+    const calendar = new MockFeishuCalendarAdapter();
+    const start = '2026-12-12T09:00:00+08:00', end = '2026-12-12T10:00:00+08:00';
+    for (const count of [0, 1]) {
+      if (count) {
+        calendar.seedPrimaryEvent({id: 'p', title: 'Meeting', start, end, timeZone: 'Etc/GMT-8'});
+        await calendar.createStudyEvent({title: 'Study', start, end, idempotencyKey: 'create'});
+      }
+      for (const list of ['listPrimaryEvents', 'listStudyEvents'] as const) {
+        await assert.rejects(calendar[list]({startIso: end, endIso: start}), /结束时间必须晚于开始时间/);
+        await assert.rejects(calendar[list]({startIso: start, endIso: start}), /结束时间必须晚于开始时间/);
+        await assert.rejects(calendar[list]({startIso: 'bad', endIso: end}), /含时区偏移/);
+        assert.equal((await calendar[list]({startIso: start, endIso: end})).length, count);
+      }
+    }
+  });
+
+  test('calendar seeds, queries, mutations and idempotent replays return independent snapshots', async () => {
+    const calendar = new MockFeishuCalendarAdapter();
+    const start = '2026-12-12T09:00:00+08:00', end = '2026-12-12T10:00:00+08:00';
+    const window = {startIso: start, endIso: end};
+    const seed = calendar.seedPrimaryEvent({id: 'p', title: 'Meeting', start, end, timeZone: 'Etc/GMT-8'});
+    seed.title = 'edited';
+    const [meeting] = await calendar.listPrimaryEvents(window);
+    assert.equal(meeting.title, 'Meeting');
+    meeting.title = 'changed';
+    assert.equal((await calendar.listPrimaryEvents(window))[0].title, 'Meeting');
+    const input = {title: 'Study', start, end, idempotencyKey: 'create'};
+    const created = await calendar.createStudyEvent(input);
+    created.title = 'edited';
+    const replay = await calendar.createStudyEvent(input);
+    assert.equal(replay.title, 'Study');
+    replay.title = 'changed';
+    assert.equal((await calendar.listStudyEvents(window))[0].title, 'Study');
+    const updated = await calendar.updateStudyEvent(created.id, {title: 'Updated'}, 'update');
+    updated.title = 'edited';
+    (await calendar.listStudyEvents(window))[0].title = 'changed';
+    assert.equal((await calendar.updateStudyEvent(created.id, {}, 'update')).title, 'Updated');
+  });
+
+  test('calendar accepts UTC+8 clock output and preserves millisecond boundaries', async () => {
+    const calendar = new MockFeishuCalendarAdapter();
+    const start = nowInDefaultZone(Date.parse('2026-12-12T01:00:00Z'));
+    const end = '2026-12-12T01:00:00.001Z';
+    const event = await calendar.createStudyEvent({title: 'Study', start, end, idempotencyKey: 'ms'});
+    assert.deepEqual(await calendar.listStudyEvents({startIso: start, endIso: end}), [event]);
+    assert.deepEqual(await calendar.listStudyEvents({startIso: end, endIso: '2026-12-12T01:00:01Z'}), []);
+    for (const invalid of ['2026-02-30T00:00:00.001Z', '2026-12-12T01:00:00.000', end]) {
+      assert.equal(CalendarEventSchema.safeParse({...event, start: invalid}).success, false);
+      await assert.rejects(calendar.updateStudyEvent(event.id, {start: invalid}, 'bad'));
+    }
+    assert.deepEqual(await calendar.listStudyEvents({startIso: start, endIso: end}), [event]);
+  });
+
   test('MockFeishuCalendarAdapter enforces primary read-only isolation and study sub-calendar idempotency', async () => {
     const calendar = new MockFeishuCalendarAdapter();
     const meeting = calendar.seedPrimaryEvent({

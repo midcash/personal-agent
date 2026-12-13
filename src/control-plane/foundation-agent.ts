@@ -10,6 +10,8 @@ import {
 import {DEFAULT_TIME_ZONE, currentTimeMs, nowInDefaultZone} from '../core/calendar-time.ts';
 import {AlarmFired} from '../core/documents.ts';
 import {webTools, type WebToolsDeps} from '../adapters/web-tools.ts';
+import type {Tracer} from '@opentelemetry/api';
+import {traceTool} from '../adapters/telemetry.ts';
 
 type AlarmInput = {taskKey: string; until: number; conversationId: ConversationId};
 type AlarmPhase = {phase: 'arm'} | {phase: 'fire'};
@@ -27,7 +29,7 @@ export const StudyAlarmTask = defineTask<AlarmInput, AlarmPhase, string>({
           data: {
             taskKey: task.input.taskKey,
             until: task.input.until,
-            firedAt: nowInDefaultZone(currentTimeMs()),
+            firedAt: nowInDefaultZone(runtime.now()),
           },
         });
         return {status: 'terminal', outcome: {status: 'completed', result: `alarm:${task.input.taskKey}`}};
@@ -42,6 +44,8 @@ export const FOUNDATION_INSTRUCTIONS =
 
 export interface FoundationExtensionOptions {
   readonly offline?: boolean;
+  readonly now?: () => number;
+  readonly tracer?: Tracer;
   readonly webDeps?: WebToolsDeps;
 }
 
@@ -63,15 +67,17 @@ export function createFoundationExtension(
       ? {...options.webDeps, offline: Boolean(options.offline || options.webDeps?.offline)}
       : undefined;
 
+  const {now = currentTimeMs, tracer} = options;
+  const tools = webTools(onToolCall, webDeps);
   return defineExtension({
     name: 'chronomind-foundation',
     tasks: [StudyAlarmTask],
-    tools: [...webTools(() => onToolCall(), webDeps)],
+    tools: tracer ? tools.map(tool => traceTool(tracer, tool)) : tools,
     sections: [
       section(
         'clock',
         async () =>
-          `Current time (UTC+8): ${nowInDefaultZone(currentTimeMs())}. Default timezone is fixed ${DEFAULT_TIME_ZONE} (+08:00).`,
+          `Current time (UTC+8): ${nowInDefaultZone(now())}. Default timezone is fixed ${DEFAULT_TIME_ZONE} (+08:00).`,
       ),
     ],
   });

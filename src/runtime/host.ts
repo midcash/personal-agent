@@ -1,7 +1,5 @@
 import fs from 'node:fs';
-import net from 'node:net';
 import path from 'node:path';
-import {syncBuiltinESMExports} from 'node:module';
 import {DatabaseSync} from 'node:sqlite';
 import {BACKGROUND_CONTEXT as ctx} from '@earendil-works/chord/context';
 import {
@@ -9,9 +7,10 @@ import {
   createRegistry,
   type ModelRef,
   type Storage,
+  type Wake,
 } from '@earendil-works/pi-durable';
 import {openNodeSqliteStorage} from '@earendil-works/pi-durable/storage/sqlite/node';
-import {currentTimeMs, setNowProvider} from '../core/calendar-time.ts';
+import {currentTimeMs, instant} from '../core/calendar-time.ts';
 import type {DurableRuntimeAdapter} from '../core/ports.ts';
 import type {HostOptions} from '../core/env.ts';
 import {configureModels, type ConfiguredModels} from '../adapters/models.ts';
@@ -40,18 +39,29 @@ export class LocalSqliteRuntimeAdapter implements DurableRuntimeAdapter {
   }
 }
 
-/**
- * Cloud-ready contract placeholder ensuring business logic never imports SQLite directly.
- * Actual Cloudflare Durable Objects binding plugs in here without touching control-plane code.
- */
+type CloudflareDoBinding = Required<Omit<DurableRuntimeAdapter, 'kind'>>;
+
+/** The binding owns the platform alarm. The control-plane store is still local. */
 export class CloudflareDoRuntimeAdapter implements DurableRuntimeAdapter {
   readonly kind = 'cloudflare-do' as const;
+  private readonly binding?: CloudflareDoBinding;
 
-  async openStorage(): Promise<Storage> {
-    throw new Error('CloudflareDoRuntimeAdapter requires a Cloudflare Durable Object SQLite binding');
+  constructor(binding?: CloudflareDoBinding) {
+    this.binding = binding;
   }
 
-  async close(): Promise<void> {}
+  async openStorage(): Promise<Storage> {
+    if (!this.binding) throw new Error('CloudflareDoRuntimeAdapter requires a Cloudflare Durable Object SQLite binding');
+    return this.binding.openStorage();
+  }
+
+  onWake(wake: Wake): void {
+    this.binding?.onWake(wake);
+  }
+
+  async close(): Promise<void> {
+    await this.binding?.close();
+  }
 }
 
 export interface ChronoMindHost {
@@ -68,8 +78,10 @@ export interface ChronoMindHost {
 }
 
 export interface StartHostDeps {
+  readonly runtimeAdapter?: DurableRuntimeAdapter;
   readonly env?: Record<string, string | undefined>;
   readonly telemetryMode?: 'auto' | 'memory' | 'noop';
+  /** Keep this offline host's telemetry local even if auto export is requested. */
   readonly blockNetworkInOffline?: boolean;
 }
 
@@ -101,37 +113,45 @@ export async function startChronoMindHost(
   const env = deps.env ?? process.env;
   const offline = options.mode === 'offline';
 
+  let now = currentTimeMs;
   if (options.nowFile !== undefined) {
     const source = fs.existsSync(options.nowFile)
       ? fs.readFileSync(options.nowFile, 'utf8').trim()
       : options.nowFile;
-    const fixed = Date.parse(source);
-    if (!/(?:Z|[+-]\d{2}:\d{2})$/.test(source) || !Number.isFinite(fixed)) {
-      throw new Error('Invalid --now-file: expected an ISO timestamp with Z or an explicit offset');
+    try {
+      const fixed = instant(source);
+      now = () => fixed;
+    } catch (cause) {
+      throw new Error('Invalid --now-file: expected an ISO timestamp with Z or an explicit offset', {cause});
     }
-    setNowProvider(() => fixed);
   }
 
   if (!offline && !env.DEEPSEEK_API_KEY) {
     throw new Error('Missing DEEPSEEK_API_KEY');
   }
 
-  if (offline && deps.blockNetworkInOffline) {
-    const deny = () => {
-      throw new Error('Offline mode blocks outbound network');
-    };
-    globalThis.fetch = deny;
-    net.Socket.prototype.connect = deny;
-    syncBuiltinESMExports();
-  }
-
   const dataDir = path.resolve(options.data ?? `.chronomind/${options.mode}`);
   fs.mkdirSync(dataDir, {recursive: true});
 
   const lockDb = acquireExclusiveHostLock(path.join(dataDir, 'host.lock.sqlite'));
-  const store = openControlPlaneStore(path.join(dataDir, 'control-plane.sqlite'), {now: currentTimeMs});
+  // Register each resource immediately. Even a failing disposer must not strand the lock.
+  const cleanup: Array<() => void | Promise<void>> = [() => lockDb.close()];
+  async function release() {
+    const errors: unknown[] = [];
+    for (const dispose of cleanup.reverse()) {
+      try {
+        await dispose();
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    if (errors.length === 1) throw errors[0];
+    if (errors.length) throw new AggregateError(errors, 'Host cleanup failed');
+  }
 
   try {
+    const store = openControlPlaneStore(path.join(dataDir, 'control-plane.sqlite'), {now});
+    cleanup.push(() => store.close());
     const storedMode = store.getMeta('mode');
     if (storedMode && storedMode !== options.mode) {
       throw new Error(
@@ -141,37 +161,44 @@ export async function startChronoMindHost(
     store.setMeta('mode', options.mode);
 
     const counts = {model: 0, tool: 0};
-    const configuredModels = configureModels(offline, () => {
-      counts.model++;
-    }, env);
-
+    const requested = deps.telemetryMode ?? (offline ? 'noop' : 'auto');
     const telemetry = createTelemetry({
-      mode: deps.telemetryMode ?? (offline ? 'noop' : 'auto'),
+      mode: offline && deps.blockNetworkInOffline && requested === 'auto' ? 'noop' : requested,
       env,
     });
+    cleanup.push(() => telemetry.shutdown());
+    const tracer = telemetry.mode === 'noop' ? undefined : telemetry.tracer;
+    const configuredModels = configureModels(offline, () => {
+      counts.model++;
+    }, env, tracer);
 
     const extension = createFoundationExtension(
       () => {
         counts.tool++;
       },
-      {offline},
+      {offline, now, tracer},
     );
     const registry = createRegistry();
     registry.install(extension);
 
-    const runtimeAdapter = new LocalSqliteRuntimeAdapter(path.join(dataDir, 'session.sqlite'));
+    const runtimeAdapter: DurableRuntimeAdapter =
+      deps.runtimeAdapter ?? new LocalSqliteRuntimeAdapter(path.join(dataDir, 'session.sqlite'));
+    cleanup.push(() => runtimeAdapter.close());
     const storage = await runtimeAdapter.openStorage();
     const harness = await Harness.open(
       storage,
       {
         models: configuredModels.models,
         registry,
+        now,
+        onWake: runtimeAdapter.onWake?.bind(runtimeAdapter),
         settings: {retry: {maxRetries: 0}, toolExecution: 'sequential'},
       },
       ctx,
     );
 
-    let closed = false;
+    cleanup.push(() => harness.close(ctx));
+    let closing: Promise<void> | undefined;
     return {
       dataDir,
       mode: options.mode,
@@ -182,19 +209,16 @@ export async function startChronoMindHost(
       fastModel: configuredModels.fastModel,
       strongModel: configuredModels.strongModel,
       counts,
-      async close(): Promise<void> {
-        if (closed) return;
-        closed = true;
-        await harness.close(ctx);
-        await runtimeAdapter.close();
-        await telemetry.shutdown();
-        store.close();
-        lockDb.close();
+      close() {
+        return closing ??= release();
       },
     };
   } catch (error) {
-    store.close();
-    lockDb.close();
+    try {
+      await release();
+    } catch (cleanupError) {
+      throw new AggregateError([error, cleanupError], 'Host startup failed: ' + String(error), {cause: error});
+    }
     throw error;
   }
 }

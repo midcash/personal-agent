@@ -7,6 +7,8 @@ import {
   type FauxResponseFactory,
 } from '@earendil-works/pi-ai/providers/faux';
 import type {JsonObject, ModelRef} from '@earendil-works/pi-durable';
+import type {Tracer} from '@opentelemetry/api';
+import {traceModelStream} from './telemetry.ts';
 
 export interface ConfiguredModels {
   readonly models: ReturnType<typeof createModels>;
@@ -58,6 +60,7 @@ export function configureModels(
   offline: boolean,
   onModelCall: () => void,
   env: Record<string, string | undefined> = process.env,
+  tracer?: Tracer,
 ): ConfiguredModels {
   const models = createModels();
 
@@ -69,7 +72,7 @@ export function configureModels(
       streamSimple: (...args) => {
         onModelCall();
         faux.appendResponses([respondOffline]);
-        return base.streamSimple(...args);
+        return traceModelStream(tracer, args[0], () => base.streamSimple(...args));
       },
     });
     const ref: ModelRef = {provider: 'faux', modelId: 'faux-1'};
@@ -108,7 +111,7 @@ export function configureModels(
     getModels: () => configured,
     streamSimple: ((...args: Parameters<typeof provider.streamSimple>) => {
       onModelCall();
-      return provider.streamSimple(...args);
+      return traceModelStream(tracer, args[0], () => provider.streamSimple(...args));
     }) as typeof provider.streamSimple,
   });
 

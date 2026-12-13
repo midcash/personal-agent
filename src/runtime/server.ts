@@ -1,9 +1,17 @@
+import net from 'node:net';
 import {loadEnv, parseHostOptions} from '../core/env.ts';
 import {startChronoMindHost} from './host.ts';
 
 async function main(): Promise<void> {
   const options = parseHostOptions();
-  if (options.mode !== 'offline') {
+  if (options.mode === 'offline') {
+    // Only the dedicated CLI owns the entire process. Embedded hosts share it.
+    const deny = () => {
+      throw new Error('Offline mode blocks outbound network');
+    };
+    globalThis.fetch = deny;
+    net.Socket.prototype.connect = deny;
+  } else {
     loadEnv();
   }
 

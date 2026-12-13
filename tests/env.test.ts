@@ -119,6 +119,41 @@ describe('loadEnv', () => {
 });
 
 describe('server .env loading boundary', () => {
+  test('the dedicated offline CLI still blocks both fetch and socket connections', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-offline-cli-'));
+    try {
+      // Use a data URL and an invalid port so even a broken guard cannot contact a remote host.
+      const probe = `
+        import assert from 'node:assert/strict';
+        import net from 'node:net';
+        await import(${JSON.stringify(pathToFileURL(SERVER_PATH).href)});
+        assert.throws(() => fetch('data:,probe'), /Offline mode blocks outbound network/);
+        assert.throws(() => new net.Socket().connect(-1), /Offline mode blocks outbound network/);
+      `;
+      const result = spawnSync(process.execPath, [
+        '--input-type=module', '--eval', probe, '--', SERVER_PATH, '--mode', 'offline', '--data', dir,
+      ], {cwd: dir, encoding: 'utf8', env: cleanEnv(), timeout: 10_000});
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stdout, /chronomind\.host\.started/);
+    } finally {
+      fs.rmSync(dir, {recursive: true, force: true});
+    }
+  });
+
+  test('check:real refuses an unconfigured environment and cleans up the temporary host directory', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-no-key-'));
+    try {
+      const result = spawnSync(process.execPath, [path.join(ROOT, 'scripts/check-real.ts')], {
+        cwd: dir, encoding: 'utf8', env: {...cleanEnv(), TEMP: dir, TMP: dir, TMPDIR: dir},
+      });
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /Missing DEEPSEEK_API_KEY/);
+      assert.ok(!fs.readdirSync(dir).some(entry => entry.startsWith('cm-real-')));
+    } finally {
+      fs.rmSync(dir, {recursive: true, force: true});
+    }
+  });
+
   test('deepseek mode reads .env from working directory while offline mode skips it completely', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'server-env-'));
     try {
