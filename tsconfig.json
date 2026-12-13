@@ -13,9 +13,9 @@
     ]
   },
   "include": [
-    "durable_mvp/*.ts",
+    "src/**/*.ts",
     "scripts/*.ts",
-    "tests/*.ts",
-    "verification/durable-mvp/*.ts"
+    "tests/**/*.ts",
+    "vitest.config.ts"
   ]
 }

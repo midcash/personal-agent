@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
-import {spawn, spawnSync} from 'node:child_process';
+import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {describe, test} from 'node:test';
+import {describe, test} from 'vitest';
 import {pathToFileURL} from 'node:url';
-import {loadEnv, parseHostOptions} from '../durable_mvp/env.ts';
+import {loadEnv, parseHostOptions} from '../src/core/env.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
-const SERVER_PATH = path.join(ROOT, 'durable_mvp/server.ts');
+const SERVER_PATH = path.join(ROOT, 'src/runtime/server.ts');
 const ENV_ALLOWLIST = new Set([
   'PATH',
   'SYSTEMROOT',
@@ -30,6 +30,14 @@ function cleanEnv(): Record<string, string> {
 }
 
 describe('parseHostOptions', () => {
+  test('validates blank inputs with plain errors while preserving path whitespace', () => {
+    const data = '  storage dir  ';
+    assert.equal(parseHostOptions(['--data', data]).data, data);
+    for (const empty of ['', '   ']) {
+      assert.throws(() => parseHostOptions(['--now-file', empty]), {name: 'Error', message: 'Invalid --now-file'});
+    }
+  });
+
   test('offline is the default mode and preserves valid ports', () => {
     assert.deepEqual(parseHostOptions([]), {mode: 'offline', data: undefined, port: 8765, nowFile: undefined});
     assert.deepEqual(parseHostOptions(['--port', '0']), {mode: 'offline', data: undefined, port: 0, nowFile: undefined});
@@ -92,6 +100,7 @@ describe('loadEnv', () => {
             'AMAP_API_KEY=should-be-ignored',
             'OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://127.0.0.1:4318',
             'UNLISTED_VAR=secret',
+            'LANGFUSE_PUBLIC_KEY=unused',
           ].join('\n'),
         'utf8',
       );
@@ -119,7 +128,44 @@ describe('loadEnv', () => {
 });
 
 describe('server .env loading boundary', () => {
-  test('deepseek mode reads .env from working directory while offline mode skips it completely', async () => {
+  test('the dedicated offline CLI still blocks both fetch and socket connections', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-offline-cli-'));
+    try {
+      // Use a data URL and an invalid port so even a broken guard cannot contact a remote host.
+      const probe = `
+        import assert from 'node:assert/strict';
+        import net from 'node:net';
+        await import(${JSON.stringify(pathToFileURL(SERVER_PATH).href)});
+        assert.throws(() => fetch('data:,probe'), /Offline mode blocks outbound network/);
+        assert.throws(() => new net.Socket().connect(-1), /Offline mode blocks outbound network/);
+      `;
+      const result = spawnSync(process.execPath, [
+        '--input-type=module', '--eval', probe, '--', SERVER_PATH, '--mode', 'offline', '--data', dir, '--port', '8765',
+      ], {cwd: dir, encoding: 'utf8', env: cleanEnv(), timeout: 10_000});
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stdout, /chronomind\.host\.started/);
+      assert.match(result.stdout, /chronomind\.host\.stopped/);
+      assert.match(result.stderr, /--port.*ignored/);
+    } finally {
+      fs.rmSync(dir, {recursive: true, force: true});
+    }
+  });
+
+  test('check:real refuses an unconfigured environment and cleans up the temporary host directory', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-no-key-'));
+    try {
+      const result = spawnSync(process.execPath, [path.join(ROOT, 'scripts/check-real.ts')], {
+        cwd: dir, encoding: 'utf8', env: {...cleanEnv(), TEMP: dir, TMP: dir, TMPDIR: dir},
+      });
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /Missing DEEPSEEK_API_KEY/);
+      assert.ok(!fs.readdirSync(dir).some(entry => entry.startsWith('cm-real-')));
+    } finally {
+      fs.rmSync(dir, {recursive: true, force: true});
+    }
+  });
+
+  test('deepseek mode reads .env from working directory while offline mode skips it completely', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'server-env-'));
     try {
       fs.writeFileSync(
@@ -157,44 +203,25 @@ describe('server .env loading boundary', () => {
         [SERVER_PATH, '--mode', 'deepseek', '--data', path.join(dir, 'real-store'), '--port', '0'],
         {cwd: dir, env: cleanEnv(), encoding: 'utf8'},
       );
-      assert.notEqual(realMode.status, 0);
+      assert.equal(realMode.status, 1);
+      assert.match(realMode.stderr, /chronomind\.host\.failed/);
+      assert.doesNotMatch(realMode.stderr, /\n\s+at |sk-synthetic-test/);
       assert.ok(
-        realMode.stderr.includes('DEEPSEEK_MODEL is not in the locked pi-ai catalog'),
+        realMode.stderr.includes('is not in the locked pi-ai catalog'),
         realMode.stderr,
       );
       assert.ok(!realMode.stderr.includes('Missing DEEPSEEK_API_KEY'), realMode.stderr);
 
-      const proc = spawn(
+      const offline = spawnSync(
         process.execPath,
         ['--import', preloadUrl, SERVER_PATH, '--mode', 'offline', '--data', path.join(dir, 'offline-store'), '--port', '0'],
-        {cwd: dir, env: cleanEnv(), stdio: ['ignore', 'pipe', 'pipe']},
+        {cwd: dir, env: cleanEnv(), encoding: 'utf8', timeout: 10_000},
       );
-      const closed = new Promise<void>(resolve => proc.once('close', () => resolve()));
-      let output = '';
-      try {
-        await new Promise<void>((resolve, reject) => {
-          const timer = setTimeout(() => reject(new Error('Offline startup timeout: ' + output)), 20000);
-          proc.stdout.on('data', (chunk: Buffer) => {
-            output += chunk.toString('utf8');
-            if (output.includes('DURABLE_MVP ')) {
-              clearTimeout(timer);
-              resolve();
-            }
-          });
-          proc.stderr.on('data', (chunk: Buffer) => {
-            output += chunk.toString('utf8');
-          });
-          proc.once('close', () => {
-            clearTimeout(timer);
-            reject(new Error('Offline host exited early: ' + output));
-          });
-        });
-      } finally {
-        if (proc.exitCode === null && proc.signalCode === null) proc.kill();
-        await closed;
-      }
-      assert.ok(output.includes('DURABLE_MVP http://127.0.0.1:'), output);
-      assert.ok(!output.includes('DOTENV_READ_INTERCEPTED'), output);
+      assert.equal(offline.status, 0, offline.stderr);
+      assert.doesNotMatch(offline.stderr, /DOTENV_READ_INTERCEPTED/);
+      assert.deepEqual(offline.stdout.trim().split(/\r?\n/).map(line => JSON.parse(line).event), [
+        'chronomind.host.started', 'chronomind.host.stopped',
+      ]);
     } finally {
       fs.rmSync(dir, {recursive: true, force: true});
     }

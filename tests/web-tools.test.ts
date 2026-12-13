@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import {describe, test} from 'node:test';
+import {describe, test} from 'vitest';
 import zlib from 'node:zlib';
 import type {ToolExecutionApi} from '@earendil-works/pi-durable';
-import {createAgentExtension} from '../durable_mvp/agent.ts';
+import {createFoundationExtension} from '../src/control-plane/foundation-agent.ts';
 import {
   decodeBingUrl,
   decodeDuckDuckGoUrl,
@@ -19,7 +19,7 @@ import {
   type FetchFallbackHint,
   type LookupFn,
   type WebToolsDeps,
-} from '../durable_mvp/web-tools.ts';
+} from '../src/adapters/web-tools.ts';
 
 const PUBLIC_LOOKUP: LookupFn = async hostname => {
   if (hostname === 'internal-dns.example.com') {
@@ -557,7 +557,7 @@ describe('web_fetch Markdown extraction, pagination, limits, and fallback hints'
     assert.match(pastEnd, /已到网页内容末尾/);
   });
 
-  test('returns structured ego_browser fallback hint on HTTP 401, 403, 429, Cloudflare challenge, and JS-only SPA', async () => {
+  test('returns structured alternate-source fallback hint on HTTP 401, 403, 429, Cloudflare challenge, and JS-only SPA', async () => {
     const cases: Array<{
       name: string;
       response: () => Response;
@@ -634,8 +634,11 @@ describe('web_fetch Markdown extraction, pagination, limits, and fallback hints'
       assert.equal(parsed.status, 'fallback_suggested', c.name);
       assert.equal(parsed.reason, c.expectedReason, c.name);
       assert.equal(parsed.httpStatus, c.expectedStatus, c.name);
-      assert.equal(parsed.suggestedTool, 'ego_browser', c.name);
-      assert.match(parsed.hint, /ego_browser/, c.name);
+      assert.equal(parsed.suggestedAction, 'try_alternate_source', c.name);
+      assert.ok(parsed.hint.length > 0, c.name);
+      if (c.expectedReason === 'bot_challenge') {
+        assert.match(parsed.hint, /不要绕过.*人机验证.*其他公开来源/, c.name);
+      }
     }
   });
 
@@ -782,11 +785,10 @@ describe('web_fetch Markdown extraction, pagination, limits, and fallback hints'
     assert.equal(lookupCalls, 0);
   });
 
-  test('createAgentExtension top-level offline: true is fail-closed and cannot be overridden by webDeps/egoDeps', async () => {
+  test('createFoundationExtension top-level offline: true is fail-closed and cannot be overridden by webDeps', async () => {
     let fetchCalls = 0;
     let lookupCalls = 0;
-    let runnerCalls = 0;
-    const ext = createAgentExtension(() => {}, undefined, {
+    const ext = createFoundationExtension(() => {}, {
       offline: true,
       webDeps: {
         offline: false,
@@ -799,20 +801,12 @@ describe('web_fetch Markdown extraction, pagination, limits, and fallback hints'
           return [{address: '93.184.216.34', family: 4}];
         },
       },
-      egoDeps: {
-        offline: false,
-        runner: async () => {
-          runnerCalls++;
-          return {exitCode: 0, stdout: '', stderr: ''};
-        },
-      },
     });
 
     const tools = ext.tools ?? [];
     const searchTool = tools.find(t => t.name === 'web_search');
     const fetchTool = tools.find(t => t.name === 'web_fetch');
-    const egoTool = tools.find(t => t.name === 'ego_browser');
-    assert.ok(searchTool && fetchTool && egoTool);
+    assert.ok(searchTool && fetchTool);
 
     await assert.rejects(
       () => (searchTool.execute as (a: unknown, b: unknown, c: unknown) => Promise<unknown>)({query: 'test'}, DUMMY_API, makeContext()),
@@ -822,17 +816,7 @@ describe('web_fetch Markdown extraction, pagination, limits, and fallback hints'
       () => (fetchTool.execute as (a: unknown, b: unknown, c: unknown) => Promise<unknown>)({url: 'https://example.com'}, DUMMY_API, makeContext()),
       /Offline mode blocks outbound network/,
     );
-    await assert.rejects(
-      () =>
-        (egoTool.execute as (a: unknown, b: unknown, c: unknown) => Promise<unknown>)(
-          {action: 'open', url: 'https://example.com'},
-          DUMMY_API,
-          makeContext(),
-        ),
-      /Offline mode/i,
-    );
     assert.equal(fetchCalls, 0);
     assert.equal(lookupCalls, 0);
-    assert.equal(runnerCalls, 0);
   });
 });

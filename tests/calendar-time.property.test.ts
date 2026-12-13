@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {describe, test} from 'node:test';
+import {describe, test} from 'vitest';
 import fc from 'fast-check';
 import {
   DEFAULT_TIME_ZONE,
@@ -9,7 +9,7 @@ import {
   range,
   resolveWhen,
   zonedClock,
-} from '../durable_mvp/calendar-time.ts';
+} from '../src/core/calendar-time.ts';
 import {pbtParams} from './pbt-config.ts';
 
 const FIXED_ZONES = ['Etc/GMT-8', 'UTC', 'Asia/Tokyo', 'Asia/Kolkata', 'Asia/Kathmandu'] as const;
@@ -36,6 +36,22 @@ const validDayTokenArb = fc.constantFrom<'today' | 'tomorrow' | 'dayAfterTomorro
 );
 
 describe('calendar-time property tests', () => {
+  test('wall times normalize equivalent fractions before checking DST gaps and overlaps', () => {
+    const clock = zonedClock(DEFAULT_TIME_ZONE);
+    const ny = zonedClock('America/New_York');
+    for (const [fraction, normalized] of [
+      ['', ''], ['.000', ''], ['.1', '.100'], ['.12', '.120'], ['.120', '.120'], ['.123', '.123'],
+    ]) {
+      const wall = '2026-12-12T09:00:00' + fraction;
+      const start = '2026-12-12T09:00:00' + normalized + '+08:00';
+      assert.equal(clock.resolve(wall), start);
+      assert.deepEqual(resolveWhen({absolute: wall}), {ok: true, start});
+      assert.throws(() => ny.resolve('2026-03-08T02:30:00' + fraction), /不存在或有歧义/);
+      assert.throws(() => ny.resolve('2026-11-01T01:30:00' + fraction), /不存在或有歧义/);
+    }
+    assert.throws(() => clock.resolve('2026-12-12T09:00:00.1234'));
+  });
+
   test('zonedClock.format round-trips through instant across fixed and DST time zones', () => {
     fc.assert(
       fc.property(epochMsSecArb, fc.constantFrom(...ALL_ZONES), (ms, tz) => {
@@ -119,6 +135,7 @@ describe('calendar-time property tests', () => {
         const formatted = nowInDefaultZone(ms);
         assert.ok(formatted.endsWith('+08:00'), `Expected +08:00 suffix, got ${formatted}`);
         assert.equal(Date.parse(formatted), ms);
+        assert.equal(instant(formatted), ms);
         const secMs = Math.floor(ms / 1000) * 1000;
         assert.equal(formatted.slice(0, 19), utc8Clock.format(secMs).slice(0, 19));
       }),
@@ -127,6 +144,10 @@ describe('calendar-time property tests', () => {
   });
 
   test('instant rejects offset-less timestamps and calendar-overflow dates', () => {
+    assert.throws(() => instant('2026-12-12T01:00:00.0001Z'));
+    assert.deepEqual(resolveWhen({absolute: '2026-12-12T01:00:00.12Z', durationMinutes: 1}), {
+      ok: true, start: '2026-12-12T09:00:00.120+08:00', end: '2026-12-12T09:01:00.120+08:00',
+    });
     const nonLeapYearArb = fc.integer({min: 2001, max: 2099}).filter(y => !(y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0)));
     const overflowDateArb = fc.oneof(
       nonLeapYearArb.map(y => `${y}-02-29`),

@@ -5,17 +5,19 @@ import path from 'node:path';
 const ROOT = path.resolve(import.meta.dirname, '..');
 
 export const REQUIRED_RUNTIME_FILES = [
-  'durable_mvp/server.ts',
-  'durable_mvp/calendar.ts',
+  'src/runtime/host.ts',
+  'src/runtime/server.ts',
+  'src/adapters/sqlite-store.ts',
+  'src/adapters/telemetry.ts',
+  'src/core/ports.ts',
+  'src/core/schemas.ts',
 ] as const;
 
 export const REFERENCE_PREFIXES = [
   'docs/',
-  'durable_mvp/',
+  'src/',
   'scripts/',
   'tests/',
-  'travel_agent/',
-  'verification/',
 ] as const;
 
 function isFile(target: string): boolean {
@@ -73,18 +75,10 @@ export function findProblems(root = ROOT): string[] {
   return problems;
 }
 
-/** Report documentation/repository drift problems; return failure count. */
 export function checkDocs(root = ROOT): number {
   const problems = findProblems(root);
   for (const problem of problems) console.log('[docs-check] FAIL: ' + problem);
   return problems.length;
-}
-
-function listTestFiles(dir: string): string[] {
-  return fs.readdirSync(dir)
-    .filter(name => name.endsWith('.test.ts'))
-    .sort()
-    .map(name => path.join(dir, name));
 }
 
 function runNode(args: string[]): number {
@@ -104,18 +98,13 @@ function main(): number {
   const tscBin = path.join(ROOT, 'node_modules/typescript/bin/tsc');
   const eslintBin = path.join(ROOT, 'node_modules/eslint/bin/eslint.js');
   const depcruiseBin = path.join(ROOT, 'node_modules/dependency-cruiser/bin/dependency-cruiser.mjs');
-  const testFiles = [
-    ...listTestFiles(path.join(ROOT, 'tests')),
-    ...listTestFiles(path.join(ROOT, 'verification/durable-mvp')),
-  ];
-  if (!testFiles.length) throw new Error('No test files discovered');
+  const vitestBin = path.join(ROOT, 'node_modules/vitest/vitest.mjs');
 
   const steps: string[][] = [
     [tscBin, '-p', 'tsconfig.json'],
-    [tscBin, '-p', 'durable_mvp/tsconfig.web.json'],
     [eslintBin, '.'],
-    [depcruiseBin, '--config', '.dependency-cruiser.mjs', 'durable_mvp'],
-    ['--test', ...testFiles],
+    [depcruiseBin, '--config', '.dependency-cruiser.mjs', 'src'],
+    [vitestBin, 'run'],
   ];
   for (const args of steps) {
     const status = runNode(args);
