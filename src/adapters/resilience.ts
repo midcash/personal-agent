@@ -1,7 +1,10 @@
 import Bottleneck from 'bottleneck';
 import {
   ConsecutiveBreaker,
+  DelegateBackoff,
   ExponentialBackoff,
+  type IBackoff,
+  type IRetryBackoffContext,
   circuitBreaker,
   handleWhen,
   retry,
@@ -30,7 +33,7 @@ export class ExternalTransientError extends Error {
 }
 
 export interface ResilienceOptions {
-  /** Token-bucket minimum interval between calls (default 400ms => <= 2.5 req/s for Notion 3 req/s limit). */
+  /** Minimum spacing between job starts (default 400ms, or 2.5 starts/s). */
   readonly minTimeMs?: number;
   readonly maxConcurrent?: number;
   /** In-process transient retries only; cross-process durability belongs in SQLite compensation_queue. */
@@ -48,15 +51,17 @@ export interface ResilientExecutor {
 
 export function isTransientExternalError(error: unknown): boolean {
   if (error instanceof ExternalRateLimitError || error instanceof ExternalTransientError) return true;
-  if (error && typeof error === 'object' && 'status' in error) {
-    const status = Number((error as {status?: unknown}).status);
-    return status === 429 || (status >= 500 && status <= 599);
-  }
-  return false;
+  if (!error || typeof error !== 'object') return false;
+  const {status, statusCode} = error as {status?: unknown; statusCode?: unknown};
+  return [status, statusCode].some(value => {
+    if (typeof value !== 'number' && typeof value !== 'string') return false;
+    const code = Number(value);
+    return code === 429 || (Number.isInteger(code) && code >= 500 && code <= 599);
+  });
 }
 
 /**
- * Combines Bottleneck token-bucket rate limiting with Cockatiel exponential-backoff retry
+ * Combines Bottleneck minimum spacing and concurrency limits with Cockatiel exponential-backoff retry
  * and consecutive circuit breaking for in-process protection of external APIs (e.g., Notion MCP).
  */
 export function createResilientExecutor(options: ResilienceOptions = {}): ResilientExecutor {
@@ -66,11 +71,19 @@ export function createResilientExecutor(options: ResilienceOptions = {}): Resili
   });
 
   const policy = handleWhen(isTransientExternalError);
+  const exponential = new ExponentialBackoff({
+    initialDelay: options.initialDelayMs ?? 150,
+    maxDelay: options.maxDelayMs ?? 2000,
+  });
   const retryPolicy = retry(policy, {
     maxAttempts: options.maxAttempts ?? 3,
-    backoff: new ExponentialBackoff({
-      initialDelay: options.initialDelayMs ?? 150,
-      maxDelay: options.maxDelayMs ?? 2000,
+    backoff: new DelegateBackoff<IRetryBackoffContext<unknown>, IBackoff<unknown>>((context, previous) => {
+      const state = previous ? previous.next(context) : exponential.next();
+      const error = 'error' in context.result ? context.result.error : undefined;
+      const minimum = error instanceof ExternalRateLimitError ? error.retryAfterMs ?? 0 : 0;
+      // Node timers above the signed 32-bit range would retry almost immediately.
+      if (minimum > 2_147_483_647) throw error;
+      return {state, delay: Number.isFinite(minimum) ? Math.max(state.duration, minimum) : state.duration};
     }),
   });
   const breakerPolicy = circuitBreaker(policy, {

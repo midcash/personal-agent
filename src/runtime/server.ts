@@ -4,6 +4,9 @@ import {startChronoMindHost} from './host.ts';
 
 async function main(): Promise<void> {
   const options = parseHostOptions();
+  if (process.argv.slice(2).some(arg => arg === '--port' || arg.startsWith('--port='))) {
+    console.warn('--port is ignored by the one-shot host check. No HTTP listener is started.');
+  }
   if (options.mode === 'offline') {
     // Only the dedicated CLI owns the entire process. Embedded hosts share it.
     const deny = () => {
@@ -19,8 +22,8 @@ async function main(): Promise<void> {
     blockNetworkInOffline: options.mode === 'offline',
   });
 
-  console.log(
-    JSON.stringify({
+  try {
+    console.log(JSON.stringify({
       event: 'chronomind.host.started',
       mode: host.mode,
       dataDir: host.dataDir,
@@ -28,15 +31,17 @@ async function main(): Promise<void> {
       strongModel: `${host.strongModel.provider}/${host.strongModel.modelId}`,
       telemetryMode: host.telemetry.mode,
       telemetryBackend: host.telemetry.backend,
-    }),
-  );
-
-  const shutdown = async () => {
+    }));
+  } finally {
     await host.close();
-    process.exit(0);
-  };
-  process.once('SIGINT', () => void shutdown());
-  process.once('SIGTERM', () => void shutdown());
+  }
+  console.log(JSON.stringify({event: 'chronomind.host.stopped'}));
 }
 
-void main();
+main().catch((error: unknown) => {
+  console.error(JSON.stringify({
+    event: 'chronomind.host.failed',
+    message: error instanceof Error ? error.message : 'Host check failed',
+  }));
+  process.exitCode = 1;
+});

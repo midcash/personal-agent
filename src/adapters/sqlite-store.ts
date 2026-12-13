@@ -151,7 +151,7 @@ export interface ControlPlaneStore {
   listPendingCompensations(): CompensationEntry[];
   markCompensationResolved(idempotencyKey: string): void;
 
-  /** Study task persistence with optimistic locking on stateVersion. */
+  /** Updates must advance stateVersion and preserve the task's topicId binding. */
   upsertStudyTask(task: StudyTaskRecord): void;
   getStudyTask(taskId: string): StudyTaskRecord | undefined;
   listStudyTasks(): StudyTaskRecord[];
@@ -294,16 +294,12 @@ export function openControlPlaneStore(
     });
   }
 
-  function commitIdempotency(idempotencyKey: string, result: unknown): void {
-    db.prepare(
-      'UPDATE idempotency_ledger SET status = ?, result_json = ?, updated_at = ? WHERE idempotency_key = ?',
-    ).run('COMMITTED', JSON.stringify(result ?? null), nowIso(), idempotencyKey);
-  }
-
-  function failIdempotency(idempotencyKey: string, errorPayload: unknown): void {
-    db.prepare(
-      'UPDATE idempotency_ledger SET status = ?, result_json = ?, updated_at = ? WHERE idempotency_key = ?',
-    ).run('FAILED', JSON.stringify(errorPayload ?? null), nowIso(), idempotencyKey);
+  function settleIdempotency(key: string, status: 'COMMITTED' | 'FAILED', result: unknown): void {
+    const {changes} = db.prepare(
+      `UPDATE idempotency_ledger SET status = ?, result_json = ?, updated_at = ?
+       WHERE idempotency_key = ? AND status = 'PENDING'`,
+    ).run(status, JSON.stringify(result ?? null), nowIso(), key);
+    if (!changes) throw new Error('Idempotency entry must be PENDING to settle');
   }
 
   function enqueueCompensation(
@@ -362,7 +358,7 @@ export function openControlPlaneStore(
 
   function upsertStudyTask(task: StudyTaskRecord): void {
     const valid = StudyTaskRecordSchema.parse(task);
-    db.prepare(
+    const {changes} = db.prepare(
       `INSERT INTO study_tasks (
          task_id, topic_id, topic, state, state_version, conversation_id,
          scheduled_start, scheduled_end, calendar_event_id, trace_id, created_at, updated_at
@@ -376,7 +372,9 @@ export function openControlPlaneStore(
          scheduled_end = excluded.scheduled_end,
          calendar_event_id = excluded.calendar_event_id,
          trace_id = excluded.trace_id,
-         updated_at = excluded.updated_at`,
+         updated_at = excluded.updated_at
+       WHERE excluded.state_version > study_tasks.state_version
+         AND excluded.topic_id = study_tasks.topic_id`,
     ).run(
       valid.taskId,
       valid.topicId,
@@ -391,6 +389,7 @@ export function openControlPlaneStore(
       valid.createdAt,
       valid.updatedAt,
     );
+    if (!changes) throw new Error('Study task conflict: stateVersion must advance and topicId cannot change');
   }
 
   function mapStudyTaskRow(row: Record<string, unknown>): StudyTaskRecord {
@@ -520,8 +519,8 @@ export function openControlPlaneStore(
     recordInboundEventOnce,
     getIdempotency,
     beginIdempotency,
-    commitIdempotency,
-    failIdempotency,
+    commitIdempotency: (key, result) => settleIdempotency(key, 'COMMITTED', result),
+    failIdempotency: (key, error) => settleIdempotency(key, 'FAILED', error),
     enqueueCompensation,
     listPendingCompensations,
     markCompensationResolved,

@@ -24,6 +24,43 @@ function tempOptions() {
 }
 
 describe('ChronoMind pi-durable host foundation', () => {
+  test('a failed first startup leaves the directory free for another mode', async () => {
+    const options = tempOptions();
+    await assert.rejects(startChronoMindHost({...options, mode: 'deepseek'}, {
+      env: {DEEPSEEK_API_KEY: 'synthetic', DEEPSEEK_MODEL: 'missing-model'},
+    }), /locked pi-ai catalog/);
+    const host = await startChronoMindHost(options);
+    try {
+      assert.equal(host.store.getMeta('mode'), 'offline');
+    } finally {
+      await host.close();
+    }
+  });
+
+  test('concurrent embedded hosts resolve DeepSeek auth independently from their own env', async () => {
+    const open = (key: string) => startChronoMindHost({...tempOptions(), mode: 'deepseek'}, {
+      env: {DEEPSEEK_API_KEY: key}, telemetryMode: 'noop',
+    });
+    const first = await open('synthetic-one');
+    try {
+      const second = await open('synthetic-two');
+      try {
+        for (const [host, expected] of [[first, 'synthetic-one'], [second, 'synthetic-two']] as const) {
+          const models = host.models.models;
+          const model = models.getModel('deepseek', host.fastModel.modelId);
+          assert.ok(model);
+          const auth = await models.getAuth(model);
+          assert.ok(auth?.auth.apiKey === expected);
+          assert.deepEqual(host.counts, {model: 0, tool: 0});
+        }
+      } finally {
+        await second.close();
+      }
+    } finally {
+      await first.close();
+    }
+  });
+
   test('a guarded offline host leaves shared networking available to concurrent and later hosts', async () => {
     const originalFetch = globalThis.fetch;
     const originalConnect = net.Socket.prototype.connect;

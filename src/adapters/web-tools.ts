@@ -991,7 +991,7 @@ export function detectHttpStatusFallback(
       httpStatus: status,
       url,
       suggestedAction: 'try_alternate_source',
-      hint: '目标页面触发 Cloudflare/反爬质询，静态抓取无法直接读取正文，请改用其他公开来源。',
+      hint: '目标页面触发 Cloudflare/反爬质询。不要绕过验证码或人机验证，请改用其他公开来源。',
     };
   }
   return null;
@@ -1019,7 +1019,7 @@ export function detectHtmlFallback(
       httpStatus,
       url,
       suggestedAction: 'try_alternate_source',
-      hint: '目标页面包含 Cloudflare 或反爬验证页，静态抓取无法获得正文，请改用其他公开来源。',
+      hint: '目标页面包含 Cloudflare 或反爬验证页。不要绕过验证码或人机验证，请改用其他公开来源。',
     };
   }
 
@@ -1135,15 +1135,8 @@ export interface WebSearchRunResult {
   readonly results: SearchResultItem[];
 }
 
-export async function executeWebSearch(
-  params: {query: string; limit?: number; engine?: SearchEngineOption; abortSignal?: AbortSignal},
-  deps?: WebToolsDeps,
-): Promise<WebSearchRunResult> {
-  const searchTimeoutMs = deps?.searchTimeoutMs ?? DEFAULT_SEARCH_TIMEOUT_MS;
-  const maxResponseBytes = deps?.maxResponseBytes ?? DEFAULT_FETCH_MAX_BYTES;
+export function normalizeSearchInput(params: {query: string; limit?: number}) {
   const limit = params.limit ?? DEFAULT_SEARCH_LIMIT;
-  const engine = params.engine ?? 'auto';
-
   const trimmedQuery = typeof params.query === 'string' ? params.query.trim() : '';
   const queryLength = Array.from(trimmedQuery).length;
   if (!trimmedQuery) {
@@ -1156,6 +1149,17 @@ export async function executeWebSearch(
     throw new Error(`limit 必须为 ${MIN_SEARCH_LIMIT}–${MAX_SEARCH_LIMIT} 的整数`);
   }
 
+  return {query: trimmedQuery, limit};
+}
+
+export async function executeWebSearch(
+  params: {query: string; limit?: number; engine?: SearchEngineOption; abortSignal?: AbortSignal},
+  deps?: WebToolsDeps,
+): Promise<WebSearchRunResult> {
+  const searchTimeoutMs = deps?.searchTimeoutMs ?? DEFAULT_SEARCH_TIMEOUT_MS;
+  const maxResponseBytes = deps?.maxResponseBytes ?? DEFAULT_FETCH_MAX_BYTES;
+  const {query: trimmedQuery, limit} = normalizeSearchInput(params);
+  const engine = params.engine ?? 'auto';
   const normalizedEngine = String(engine).trim().toLowerCase();
   if (!(ALLOWED_SEARCH_ENGINES as readonly string[]).includes(normalizedEngine)) {
     throw new Error(

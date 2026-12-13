@@ -199,18 +199,18 @@ export class MockNotionKnowledgeAdapter implements NotionKnowledgePort {
 
   async listToLearn(): Promise<ToLearnItem[]> {
     this.maybeThrow429();
-    return [...this.toLearn.values()];
+    return structuredClone([...this.toLearn.values()]);
   }
 
   async listMastered(): Promise<MasteredItem[]> {
     this.maybeThrow429();
-    return [...this.mastered.values()];
+    return structuredClone([...this.mastered.values()]);
   }
 
   async createToLearn(input: CreateToLearnInput, idempotencyKey: string): Promise<ToLearnItem> {
-    this.maybeThrow429();
     const cached = this.idempotencyCache.get(idempotencyKey) as ToLearnItem | undefined;
-    if (cached) return cached;
+    if (cached) return structuredClone(cached);
+    this.maybeThrow429();
 
     const item = ToLearnItemSchema.parse({
       id: `topic-${randomUUID().slice(0, 8)}`,
@@ -223,7 +223,7 @@ export class MockNotionKnowledgeAdapter implements NotionKnowledgePort {
     });
     this.toLearn.set(item.id, item);
     this.idempotencyCache.set(idempotencyKey, item);
-    return item;
+    return structuredClone(item);
   }
 
   async updateToLearnStatus(
@@ -232,9 +232,9 @@ export class MockNotionKnowledgeAdapter implements NotionKnowledgePort {
     calendarEventId: string | undefined,
     idempotencyKey: string,
   ): Promise<ToLearnItem> {
-    this.maybeThrow429();
     const cached = this.idempotencyCache.get(idempotencyKey) as ToLearnItem | undefined;
-    if (cached) return cached;
+    if (cached) return structuredClone(cached);
+    this.maybeThrow429();
 
     const existing = this.toLearn.get(topicId);
     if (!existing) throw new Error(`To-Learn topic not found: ${topicId}`);
@@ -246,13 +246,13 @@ export class MockNotionKnowledgeAdapter implements NotionKnowledgePort {
     });
     this.toLearn.set(topicId, updated);
     this.idempotencyCache.set(idempotencyKey, updated);
-    return updated;
+    return structuredClone(updated);
   }
 
   async upsertMastered(input: UpsertMasteredInput, idempotencyKey: string): Promise<MasteredItem> {
-    this.maybeThrow429();
     const cached = this.idempotencyCache.get(idempotencyKey) as MasteredItem | undefined;
-    if (cached) return cached;
+    if (cached) return structuredClone(cached);
+    this.maybeThrow429();
 
     const existing = this.mastered.get(input.sourceTopicId);
     const record = MasteredItemSchema.parse({
@@ -265,6 +265,6 @@ export class MockNotionKnowledgeAdapter implements NotionKnowledgePort {
     });
     this.mastered.set(input.sourceTopicId, record);
     this.idempotencyCache.set(idempotencyKey, record);
-    return record;
+    return structuredClone(record);
   }
 }

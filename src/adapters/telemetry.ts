@@ -244,17 +244,11 @@ export async function withGenAiSpan<T>(
     async span => {
       try {
         const result = await fn(span);
-        span.setStatus({code: SpanStatusCode.OK});
         const traceId = span.spanContext().traceId;
-        span.end();
+        endOperation(span);
         return {result, traceId};
       } catch (error) {
-        span.recordException(error instanceof Error ? error : new Error(String(error)));
-        span.setStatus({
-          code: SpanStatusCode.ERROR,
-          message: error instanceof Error ? error.message : String(error),
-        });
-        span.end();
+        endOperation(span, 'operation_error');
         throw error;
       }
     },

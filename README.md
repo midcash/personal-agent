@@ -1,6 +1,6 @@
 # ChronoMind Harness
 
-基于 `@earendil-works/pi-durable` 底层轮次持久化原语自研控制面的持久化主动式学习 Agent 系统（联通飞书日历 + Notion 双库 MCP + 实时公网检索 + 费曼二元闭环）。
+ChronoMind 计划把飞书日历、Notion 双库、公开检索和费曼验收串成主动学习流程。PR 1 基于 `@earendil-works/pi-durable` 搭建持久化宿主，飞书和 Notion 目前提供端口与模拟适配器。
 
 > 历史版本 `v0.1.0` 已通过 Git Tag 归档；本分支起按 [ADR 001](docs/adr/001-chronomind-harness-foundation.md) 正式重构为 ChronoMind Harness 四层架构。
 
@@ -8,9 +8,9 @@
 
 - 已移除旧桌宠（Electron）、`ego_browser`、本地自建假库日历/FullCalendar、旧聊天前端与历史 Python 探针；
 - 已确立 `src/core` → `src/adapters` → `src/control-plane` → `src/runtime` 四层单向架构（由 `.dependency-cruiser.mjs` 与 `eslint.config.mjs` 守护，详情见 [ARCHITECTURE.md](ARCHITECTURE.md)）；
-- 已集成标准生态基础设施：`zod`、`bottleneck`、`cockatiel`、OpenTelemetry SDK（默认 OTLP/HTTP 导出至 Langfuse Cloud 免费版，可切换本地 Arize Phoenix）与 `vitest`；
+- 已集成 `zod`、`bottleneck`、`cockatiel`、OpenTelemetry SDK 与 `vitest`。可配置 OTLP/HTTP 导出至 Langfuse Cloud 或本地 Arize Phoenix。使用默认 Langfuse 地址且未配置凭证时关闭导出。
 - 已接入 DeepSeek 快/强双模型（`src/adapters/models.ts`）及飞书/Notion 外部端口与 Mock Adapters（`src/core/ports.ts`、`src/adapters/mocks.ts`）。
-- 双路检索目前在适配器层可用。向 `src/adapters/search-provider.ts` 的 `createHybridSearchProvider` 传入 `tavilyApiKey` 时优先 Tavily，未传入或调用失败时降级到免费多引擎。当前 Agent 的 `web_search` 仍使用免费引擎，PR 4 接入完整检索管线。
+- 双路检索目前在适配器层可用。联网时向 `src/adapters/search-provider.ts` 的 `createHybridSearchProvider` 传入 `tavilyApiKey` 即优先使用 Tavily，未传入或服务失败时使用免费多引擎。取消请求会终止检索。当前 Agent 的 `web_search` 仍使用免费引擎，PR 4 接入完整检索管线。
 
 ## 校验与启动
 
@@ -20,7 +20,7 @@
 npm.cmd run check
 ```
 
-离线模式启动底座：
+运行离线启动检查
 
 ```powershell
 npm.cmd start
@@ -28,11 +28,13 @@ npm.cmd start
 
 独立离线 CLI 会阻止本进程的 `fetch` 和 Socket 连接。通过 `startChronoMindHost` 嵌入离线宿主时，模型使用 faux，联网工具禁用，其他宿主的网络连接不受影响。传入 `blockNetworkInOffline: true` 还会阻止该离线宿主显式启用 OTLP 外发，仍可使用内存追踪。
 
-当前入口启动本地宿主并输出启动信息。Web Console 计划在 PR 6 交付。测试可用 `--now-file` 传入带时区偏移的 ISO 时间或包含该时间的文件，固定时钟只作用于本次宿主。
+PR 1 的两个启动命令都执行一次性检查。成功时依次输出 `chronomind.host.started`、关闭宿主并释放锁、输出 `chronomind.host.stopped` 后退出。失败时输出 `chronomind.host.failed` 并返回退出码 1。兼容参数 `--port` 仅校验格式，显式传入会提示忽略，当前不监听 HTTP 端口。Web Console 计划在 PR 6 交付。
+
+测试可用 `--now-file` 传入带时区偏移的 ISO 时间或包含该时间的文件，固定时钟只作用于本次宿主。
 
 ## 真实模型（主动选择，可能产生费用）
 
-在本地 `.env` 中配置 `DEEPSEEK_API_KEY`，可参考 `.env.example`。已存在的环境变量优先。用以下命令启动真实模式。
+在本地 `.env` 中配置 `DEEPSEEK_API_KEY`，可参考 `.env.example`。已存在的环境变量优先。以下命令检查真实模式能否启动，模型调用另行验证。
 
 ```powershell
 npm.cmd run start:deepseek

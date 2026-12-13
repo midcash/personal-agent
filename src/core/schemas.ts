@@ -1,8 +1,26 @@
 import {z} from 'zod';
-import {range} from './calendar-time.ts';
+import {DEFAULT_TIME_ZONE, instant, range} from './calendar-time.ts';
 
 const HHMM_REGEX = /^([01]\d|2[0-3]):[0-5]\d$/;
-const ISO_OFFSET_REGEX = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+const InstantSchema = z.string().refine(value => {
+  try {
+    instant(value);
+    return true;
+  } catch {
+    return false;
+  }
+}, 'Expected a valid timestamp with offset and at most millisecond precision');
+
+const TimeZoneSchema = z.string().refine(timeZone => {
+  // Intl also accepts numeric offsets, which are not named IANA zones.
+  if (/^[+-]/.test(timeZone)) return false;
+  try {
+    Intl.DateTimeFormat('en', {timeZone});
+    return true;
+  } catch {
+    return false;
+  }
+}, 'Expected an IANA time zone').default(DEFAULT_TIME_ZONE);
 
 export const TimeWindowSchema = z
   .object({
@@ -16,7 +34,7 @@ export type TimeWindow = z.infer<typeof TimeWindowSchema>;
 /** Deterministic hard preferences strictly enforced by pre-filter and Policy Guard. */
 export const HardPreferencesSchema = z
   .object({
-    timeZone: z.string().min(1).default('Etc/GMT-8'),
+    timeZone: TimeZoneSchema,
     deepWorkWindows: z.array(TimeWindowSchema).min(1),
     lightWindows: z.array(TimeWindowSchema).default([]),
     quietHours: TimeWindowSchema,
@@ -32,7 +50,7 @@ export const HardPreferencesSchema = z
 export type HardPreferences = z.infer<typeof HardPreferencesSchema>;
 
 export const DEFAULT_HARD_PREFERENCES: HardPreferences = HardPreferencesSchema.parse({
-  timeZone: 'Etc/GMT-8',
+  timeZone: DEFAULT_TIME_ZONE,
   deepWorkWindows: [
     {start: '09:30', end: '12:00'},
     {start: '14:30', end: '17:30'},
@@ -48,7 +66,7 @@ export const DEFAULT_HARD_PREFERENCES: HardPreferences = HardPreferencesSchema.p
 /** Soft style memory injected into L0 context; never overrides hard constraints. */
 export const SoftStyleMemorySchema = z.object({
   notes: z.array(z.string().trim().min(1).max(200)).max(20).default([]),
-  updatedAt: z.string().regex(ISO_OFFSET_REGEX),
+  updatedAt: InstantSchema,
 });
 
 export type SoftStyleMemory = z.infer<typeof SoftStyleMemorySchema>;
@@ -61,8 +79,8 @@ export const PreferenceProposalSchema = z.object({
   evidenceCount: z.number().int().min(1),
   patch: z.record(z.string(), z.unknown()),
   status: z.enum(['pending', 'accepted', 'rejected']),
-  createdAt: z.string().regex(ISO_OFFSET_REGEX),
-  resolvedAt: z.string().regex(ISO_OFFSET_REGEX).optional(),
+  createdAt: InstantSchema,
+  resolvedAt: InstantSchema.optional(),
 });
 
 export type PreferenceProposal = z.infer<typeof PreferenceProposalSchema>;
@@ -92,7 +110,7 @@ export const MasteredItemSchema = z.object({
   sourceTopicId: z.string().min(1),
   feynmanNotes: z.string().min(1),
   references: z.array(z.string().url()).default([]),
-  masteredAt: z.string().regex(ISO_OFFSET_REGEX),
+  masteredAt: InstantSchema,
 });
 
 export type MasteredItem = z.infer<typeof MasteredItemSchema>;
@@ -124,7 +142,7 @@ export const CalendarEventSchema = z.object({
   title: z.string().trim().min(1),
   start: z.string(),
   end: z.string(),
-  timeZone: z.string().min(1).default('Etc/GMT-8'),
+  timeZone: TimeZoneSchema,
   description: z.string().optional(),
 }).superRefine(({start, end}, ctx) => {
   try {
@@ -153,12 +171,12 @@ export const StudyTaskRecordSchema = z.object({
   state: StudyTaskStateSchema,
   stateVersion: z.number().int().min(1),
   conversationId: z.number().int().nullable(),
-  scheduledStart: z.string().regex(ISO_OFFSET_REGEX).nullable(),
-  scheduledEnd: z.string().regex(ISO_OFFSET_REGEX).nullable(),
+  scheduledStart: InstantSchema.nullable(),
+  scheduledEnd: InstantSchema.nullable(),
   calendarEventId: z.string().nullable(),
   traceId: z.string().nullable(),
-  createdAt: z.string().regex(ISO_OFFSET_REGEX),
-  updatedAt: z.string().regex(ISO_OFFSET_REGEX),
+  createdAt: InstantSchema,
+  updatedAt: InstantSchema,
 });
 
 export type StudyTaskRecord = z.infer<typeof StudyTaskRecordSchema>;

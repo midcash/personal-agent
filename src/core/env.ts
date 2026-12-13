@@ -12,7 +12,6 @@ export const ALLOWED_ENV_KEYS = new Set([
   'OTEL_EXPORTER_OTLP_ENDPOINT',
   'LANGFUSE_SECRET_KEY',
   'LANGFUSE_PROJECT_ID',
-  'LANGFUSE_PUBLIC_KEY',
   'FEISHU_APP_ID',
   'FEISHU_APP_SECRET',
   'FEISHU_STUDY_CALENDAR_ID',
@@ -21,14 +20,14 @@ export const ALLOWED_ENV_KEYS = new Set([
   'NOTION_MASTERED_DB_ID',
 ]);
 
-export const HostModeSchema = z.enum(['offline', 'deepseek']);
+export const HostModeSchema = z.enum(['offline', 'deepseek'], {error: 'mode must be offline or deepseek'});
 export type HostMode = z.infer<typeof HostModeSchema>;
 
 export const HostOptionsSchema = z.object({
   mode: HostModeSchema,
-  data: z.string().trim().min(1).optional(),
+  data: z.string().refine(value => value.trim().length > 0, 'Invalid data directory').optional(),
   port: z.number().int().min(0).max(65535),
-  nowFile: z.string().min(1).optional(),
+  nowFile: z.string().refine(value => value.trim().length > 0, 'Invalid --now-file').optional(),
 });
 
 export type HostOptions = z.infer<typeof HostOptionsSchema>;
@@ -59,20 +58,17 @@ export function parseHostOptions(argv: readonly string[] = process.argv.slice(2)
   }
 
   const {values} = parsed;
-  if (values.mode !== 'offline' && values.mode !== 'deepseek') {
-    throw new Error('mode must be offline or deepseek');
-  }
-  if (!/^\d+$/.test(values.port)) throw new Error('Invalid port');
-  const port = Number(values.port);
-  if (port > 65535) throw new Error('Invalid port');
-  if (values.data !== undefined && !values.data.trim()) throw new Error('Invalid data directory');
-
-  return HostOptionsSchema.parse({
+  const result = HostOptionsSchema.safeParse({
     mode: values.mode,
     data: values.data,
-    port,
+    port: /^\d+$/.test(values.port) ? Number(values.port) : NaN,
     nowFile: values['now-file'],
   });
+  if (!result.success) {
+    const issue = result.error.issues[0];
+    throw new Error(issue.path[0] === 'port' ? 'Invalid port' : issue.message);
+  }
+  return result.data;
 }
 
 /** Literal .env loader: no shell expansion, execution, or logging. */

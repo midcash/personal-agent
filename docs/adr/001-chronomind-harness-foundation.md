@@ -10,6 +10,6 @@
 ## 决策
 
 1. **清场与四层拓扑**：移除 `desktop/`、`verification/`、`durable_mvp/` 与本地假库日历，确立 `src/core`（L0）→ `src/adapters`（L1）→ `src/control-plane`（L2）→ `src/runtime`（L3）严格单向依赖。
-2. **复用标准生态**：引入 `zod`（强契约校验）、`bottleneck` + `cockatiel`（进程内令牌桶与瞬时退避，明确区分 SQLite 跨进程补偿账本）、标准 OpenTelemetry SDK（OTLP/HTTP 默认直连 Langfuse Cloud 免费版，可切本地 Phoenix）与 `vitest`。
-3. **双路检索**：配置 `TAVILY_API_KEY` 时优先走 Tavily，未配置或故障时自动降级至继承自 `v0.1.0` 且已去除 `ego_browser` 残留的 `web_search` / `web_fetch`。
+2. **复用标准生态**。使用 `zod` 校验契约，`bottleneck` 约束任务启动的最小间隔和并发数，`cockatiel` 负责进程内退避与熔断，SQLite 持久化跨进程补偿。使用 OpenTelemetry SDK 记录追踪，可配置 Langfuse Cloud 或本地 Phoenix 导出。测试使用 `vitest`。
+3. **双路检索**。联网时，调用方将 `TAVILY_API_KEY` 作为 `tavilyApiKey` 显式传入 `createHybridSearchProvider` 才会优先使用 Tavily，未配置或服务失败时使用免费多引擎。PR 1 的 Agent 仍直接调用免费 `web_search`，PR 4 再接入双路适配器。
 4. **Mock 先行 + 真实端口契约**：定义 `FeishuCalendarPort`（主日历只读 + 学习子日历读写隔离）、`FeishuMessagingPort`、`NotionKnowledgePort` 与 `DurableRuntimeAdapter`（Local SQLite 默认 + Cloudflare DO 抽象），以 Mock Adapter 跑通全量 CI 门禁，待凭证就绪后无痛切换真实实现。

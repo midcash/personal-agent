@@ -18,7 +18,7 @@
 - 每个增量从最新 `origin/main` 创建独立分支；不要直接提交到 `main`。
 - 先做满足验收的最小必要改动，不提前增加尚无验收需求的机制；用户决定阶段推进与合并。
 - 每个增量都要有可观察的端到端验收场景；非平凡 Bug 先用失败测试复现，再实现修复并验证通过。
-- 完成变更后确认 `npm run check` 通过。新增 `src/` 模块时更新 `ARCHITECTURE.md`，分层边界变化时同步更新 `.dependency-cruiser.mjs`。
+- 完成变更后确认 `npm run check` 通过。新增或移动 `src/` 模块时更新 `ARCHITECTURE.md`。跨层移动模块或调整分层边界时，同步更新 `ARCHITECTURE.md` 和 `.dependency-cruiser.mjs`。
 - 不要自行创建或修改 GitHub Issue、PR、标签和评论；只有用户明确要求时才操作。提交代码前先提供变更摘要和实际检查结果。
 
 ## 验证

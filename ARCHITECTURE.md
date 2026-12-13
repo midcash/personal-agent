@@ -12,17 +12,17 @@
   - `src/core/ports.ts`：外部能力端口契约（飞书主日历只读/学习子日历读写、飞书消息卡片、Notion 双库、双路检索、Local/CF DO 运行时适配抽象）。
 - **L1 适配器与基础设施层（`src/adapters/`，仅依赖 L0）**：
   - `src/adapters/sqlite-store.ts`：唯一业务 `node:sqlite` 读写入口（任务状态、幂等账本、持久化补偿队列、`feishu_event_dedup`、知识 DAG 快照、用户偏好与提案）。
-  - `src/adapters/resilience.ts`：基于 `bottleneck`（令牌桶）与 `cockatiel`（指数退避/熔断）的进程内瞬时保护。
+  - `src/adapters/resilience.ts` 通过 `bottleneck` 限制任务启动的最小间隔和并发数，使用 `cockatiel` 退避重试和熔断。限流重试至少等待供应商指定的 `retryAfterMs`。
   - `src/adapters/telemetry.ts`：宿主独立的 OpenTelemetry Tracer、模型流与工具执行埋点、OTLP/HTTP 后端选择及内存 Span 捕获。
   - `src/adapters/models.ts`：DeepSeek 快/强两档模型（`deepseek-flash` / `deepseek-v4-pro`）与离线 `faux` 合成模型装配。
   - `src/adapters/web-tools.ts`：免费多引擎公开搜索与带防 DNS-rebinding SSRF 防护的 `web_fetch`。
-  - `src/adapters/search-provider.ts`：双路检索适配（调用方传入 `tavilyApiKey` 时优先 Tavily，未配置或失败时降级到 `web-tools`）。
+  - `src/adapters/search-provider.ts` 在 `webToolsDeps.offline` 为真时跳过 Tavily 并阻止联网检索。联网且调用方传入 `tavilyApiKey` 时优先使用 Tavily，未配置或服务失败时使用 `web-tools`，调用方取消时停止检索。
   - `src/adapters/mocks.ts`：飞书日历（含主日历只读隔离）、飞书消息、Notion 双库（支持 429 故障注入）Mock Adapters。
 - **L2 控制面层（`src/control-plane/`，仅依赖 L0–L1）**：
   - `src/control-plane/foundation-agent.ts`：基于 `pi-durable` 的持久化 Alarm 原语与基础 Extension（PR 2–5 将在此层增量接入偏好排期/TOCTOU、弹性状态机/焦点路由、Context Engineering 与费曼验收）。
 - **L3 运行时与宿主层（`src/runtime/`，仅依赖 L0–L2）**：
   - `src/runtime/host.ts`：为 Harness、控制库与提示词注入同一实例时钟，管理 `host.lock.sqlite` 排他锁和资源释放。会话默认使用本地 SQLite 和 Harness 定时器。可通过 `runtimeAdapter` 注入 Storage 与 `onWake`，由平台设置或取消 Alarm，到期调用 `Harness.resume()`。当前控制库与宿主锁仍在本地，未部署 Cloudflare DO。
-  - `src/runtime/server.ts`：CLI 启动入口。进程级断网限制只在独立离线 CLI 中安装，嵌入式宿主在模型、工具和导出器边界限制联网。
+  - `src/runtime/server.ts` 执行一次性 CLI 启动检查并关闭宿主。进程级断网限制只在独立离线 CLI 中安装，嵌入式宿主在模型、工具和导出器边界限制联网。
 
 ## 关键静态约束
 

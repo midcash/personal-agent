@@ -636,6 +636,9 @@ describe('web_fetch Markdown extraction, pagination, limits, and fallback hints'
       assert.equal(parsed.httpStatus, c.expectedStatus, c.name);
       assert.equal(parsed.suggestedAction, 'try_alternate_source', c.name);
       assert.ok(parsed.hint.length > 0, c.name);
+      if (c.expectedReason === 'bot_challenge') {
+        assert.match(parsed.hint, /不要绕过.*人机验证.*其他公开来源/, c.name);
+      }
     }
   });
 

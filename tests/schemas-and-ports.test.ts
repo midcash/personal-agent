@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
-import {describe, test} from 'vitest';
+import {describe, expectTypeOf, test} from 'vitest';
+import type {FeishuInboundEvent} from '../src/core/ports.ts';
 import {nowInDefaultZone} from '../src/core/calendar-time.ts';
 import {
   CalendarEventSchema,
   DEFAULT_HARD_PREFERENCES,
   HardPreferencesSchema,
+  MasteredItemSchema,
+  PreferenceProposalSchema,
+  SoftStyleMemorySchema,
   ToLearnItemSchema,
 } from '../src/core/schemas.ts';
 import {
@@ -12,10 +16,44 @@ import {
   MockFeishuMessagingAdapter,
   MockNotionKnowledgeAdapter,
 } from '../src/adapters/mocks.ts';
-import {ExternalRateLimitError, createResilientExecutor} from '../src/adapters/resilience.ts';
+import {ExternalRateLimitError, createResilientExecutor, isTransientExternalError} from '../src/adapters/resilience.ts';
 import {createHybridSearchProvider} from '../src/adapters/search-provider.ts';
 
 describe('core zod schemas', () => {
+  test('requires the payload associated with each kind of Feishu event', () => {
+    type Base = Pick<FeishuInboundEvent, 'eventId' | 'senderId' | 'receivedAt'>;
+    expectTypeOf<Base & {kind: 'card_action'}>().not.toExtend<FeishuInboundEvent>();
+    expectTypeOf<Base & {kind: 'text_message'}>().not.toExtend<FeishuInboundEvent>();
+    expectTypeOf<Base & {kind: 'text_message'; text: string}>().toExtend<FeishuInboundEvent>();
+    expectTypeOf<Base & {kind: 'card_action'; action: {
+      actionType: string; taskId: string; stateVersion: number;
+    }}>().toExtend<FeishuInboundEvent>();
+  });
+
+  test('preferences and calendar events require a named time zone', () => {
+    const event = {id: '1', calendarId: 'c', title: 'x', start: '2026-01-01T00:00:00Z', end: '2026-01-01T01:00:00Z'};
+    for (const [timeZone, valid] of [['No/SuchZone', false], ['+08:00', false], ['Asia/Shanghai', true], ['UTC', true]] as const) {
+      assert.equal(HardPreferencesSchema.safeParse({...DEFAULT_HARD_PREFERENCES, timeZone}).success, valid);
+      assert.equal(CalendarEventSchema.safeParse({...event, timeZone}).success, valid);
+    }
+  });
+
+  test('metadata timestamps use the clock’s calendar bounds and millisecond precision', () => {
+    for (const [time, valid] of [
+      ['2024-02-29T23:59:59.001+08:00', true], ['2026-02-29T00:00:00Z', false],
+      ['2026-01-01T00:00:00.1234Z', false], ['2026-01-01T24:00:00Z', false],
+    ] as const) {
+      assert.equal(SoftStyleMemorySchema.safeParse({updatedAt: time}).success, valid);
+      assert.equal(PreferenceProposalSchema.safeParse({
+        id: 'p', status: 'pending', kind: 'soft_style', patch: {}, evidenceCount: 1,
+        rationale: 'example', createdAt: time, resolvedAt: time,
+      }).success, valid);
+      assert.equal(MasteredItemSchema.safeParse({
+        id: 'm', sourceTopicId: 't', topic: 'Raft', feynmanNotes: 'notes', masteredAt: time,
+      }).success, valid);
+    }
+  });
+
   test('validates default hard preferences and rejects inverted slot bounds or malformed windows', () => {
     const parsed = HardPreferencesSchema.parse(DEFAULT_HARD_PREFERENCES);
     assert.equal(parsed.dailyCapMinutes, 120);
@@ -59,6 +97,72 @@ describe('core zod schemas', () => {
 });
 
 describe('external port mocks and resilience', () => {
+  test('Notion write replays bypass a pending 429 and leave it for the next uncached call', async () => {
+    const notion = new MockNotionKnowledgeAdapter();
+    const create = () => notion.createToLearn({topic: 'Raft', difficulty: 'L2', estMinutes: 30}, 'create');
+    const item = await create();
+    const update = () => notion.updateToLearnStatus(item.id, 'Done', undefined, 'update');
+    const master = () => notion.upsertMastered({
+      sourceTopicId: item.id, topic: item.topic, feynmanNotes: 'notes',
+      references: [], masteredAt: '2026-12-12T00:00:00Z',
+    }, 'master');
+    const updated = await update();
+    const mastered = await master();
+    notion.injectRateLimitFailures(1);
+    assert.deepEqual(await create(), item);
+    assert.deepEqual(await update(), updated);
+    assert.deepEqual(await master(), mastered);
+    await assert.rejects(notion.listToLearn(), ExternalRateLimitError);
+    assert.deepEqual(await notion.listToLearn(), [updated]);
+  });
+
+  test('Notion reads, write results and cached replays are detached down to nested arrays', async () => {
+    const notion = new MockNotionKnowledgeAdapter();
+    const create = () => notion.createToLearn({
+      topic: 'Raft', difficulty: 'L2', estMinutes: 30, prerequisites: ['intro'],
+    }, 'create');
+    const item = await create();
+    item.prerequisites.push('bad');
+    const cached = await create();
+    assert.deepEqual(cached.prerequisites, ['intro']);
+    cached.prerequisites.push('bad');
+    const update = () => notion.updateToLearnStatus(item.id, 'Done', undefined, 'update');
+    (await update()).prerequisites.push('bad');
+    (await update()).prerequisites.push('bad');
+    (await notion.listToLearn())[0].prerequisites.push('bad');
+    assert.deepEqual((await notion.listToLearn())[0].prerequisites, ['intro']);
+    const master = () => notion.upsertMastered({
+      sourceTopicId: item.id, topic: item.topic, feynmanNotes: 'notes',
+      references: ['https://example.org'], masteredAt: '2026-12-12T00:00:00Z',
+    }, 'master');
+    (await master()).references.push('bad');
+    (await master()).references.push('bad');
+    (await notion.listMastered())[0].references.push('bad');
+    assert.deepEqual((await notion.listMastered())[0].references, ['https://example.org']);
+  });
+
+  test('transient HTTP status checks cover both response conventions', () => {
+    for (const field of ['status', 'statusCode']) {
+      for (const status of [429, 500, 503, '599']) assert.ok(isTransientExternalError({[field]: status}));
+      for (const status of [400, 499, 600, undefined]) assert.equal(isTransientExternalError({[field]: status}), false);
+    }
+  });
+
+  test('Retry-After is a lower bound even above the exponential backoff cap', async () => {
+    const executor = createResilientExecutor({minTimeMs: 0, initialDelayMs: 1, maxDelayMs: 2, maxAttempts: 1});
+    const attempts: number[] = [];
+    try {
+      await executor.execute(async () => {
+        attempts.push(performance.now());
+        if (attempts.length === 1) throw new ExternalRateLimitError('wait', 120);
+      });
+      assert.equal(attempts.length, 2);
+      assert.ok(attempts[1] - attempts[0] >= 115);
+    } finally {
+      await executor.stop();
+    }
+  });
+
   test('both calendars reject malformed, empty and inverted windows even with no events', async () => {
     const calendar = new MockFeishuCalendarAdapter();
     const start = '2026-12-12T09:00:00+08:00', end = '2026-12-12T10:00:00+08:00';
@@ -204,11 +308,48 @@ describe('external port mocks and resilience', () => {
     }
   });
 
+  test('invalid and offline searches never dispatch to either provider', async () => {
+    let calls = 0;
+    const fetch = async () => { calls++; return Response.json({results: []}); };
+    for (const tavilyApiKey of [undefined, 'synthetic']) {
+      const provider = createHybridSearchProvider({tavilyApiKey, webToolsDeps: {fetch}});
+      await assert.rejects(provider.search({query: '  '}), /不能为空/);
+      await assert.rejects(provider.search({query: '学'.repeat(301)}), /过长/);
+      for (const limit of [0, 1.5, 11]) {
+        await assert.rejects(provider.search({query: 'raft', limit}), /limit/);
+      }
+    }
+    const offline = createHybridSearchProvider({tavilyApiKey: 'synthetic', webToolsDeps: {offline: true, fetch}});
+    await assert.rejects(offline.search({query: 'raft'}), /Offline mode/);
+    assert.equal(calls, 0);
+  });
+
+  test.each(['before', 'during'])('cancellation %s Tavily dispatch never triggers fallback or returns stale hits', async when => {
+    const parent = new AbortController();
+    const reason = new Error('cancelled by caller');
+    let calls = 0;
+    const provider = createHybridSearchProvider({
+      tavilyApiKey: 'synthetic',
+      fetchFn: async () => {
+        calls++;
+        parent.abort(reason);
+        return Response.json({results: []});
+      },
+      webToolsDeps: {fetch: async () => { throw new Error('unexpected fallback'); }},
+    });
+    if (when === 'before') parent.abort(reason);
+    await assert.rejects(provider.search({query: 'raft', signal: parent.signal}), error => error === reason);
+    assert.equal(calls, when === 'before' ? 0 : 1);
+  });
+
   test('HybridSearchProvider prefers Tavily when configured and degrades cleanly to web_tools on Tavily failure', async () => {
     const tavilyOk = createHybridSearchProvider({
       tavilyApiKey: 'tvly-test-key',
-      fetchFn: async () =>
-        new Response(
+      fetchFn: async (_url, init) => {
+        const body = JSON.parse(String(init?.body));
+        assert.equal(body.query, 'pi durable');
+        assert.equal(body.max_results, 5);
+        return new Response(
           JSON.stringify({
             results: [
               {
@@ -220,10 +361,12 @@ describe('external port mocks and resilience', () => {
             ],
           }),
           {status: 200, headers: {'content-type': 'application/json'}},
-        ),
+        );
+      },
+      webToolsDeps: {offline: false, fetch: async () => { throw new Error('unexpected fallback'); }},
     });
 
-    const primaryRes = await tavilyOk.search({query: 'pi durable'});
+    const primaryRes = await tavilyOk.search({query: '  pi durable  '});
     assert.equal(primaryRes.provider, 'tavily');
     assert.equal(primaryRes.degraded, false);
     assert.equal(primaryRes.hits.length, 1);
@@ -236,9 +379,10 @@ describe('external port mocks and resilience', () => {
         </li>
       </ol>
     `;
+    const limited = new Response('rate limited', {status: 429});
     const tavilyDegraded = createHybridSearchProvider({
       tavilyApiKey: 'tvly-test-key',
-      fetchFn: async () => new Response('rate limited', {status: 429}),
+      fetchFn: async () => limited,
       webToolsDeps: {
         fetch: async () => new Response(bingHtml, {status: 200, headers: {'content-type': 'text/html'}}),
       },
@@ -246,6 +390,7 @@ describe('external port mocks and resilience', () => {
 
     const degradedRes = await tavilyDegraded.search({query: 'raft consensus'});
     assert.equal(degradedRes.provider, 'web_tools');
+    assert.ok(limited.bodyUsed);
     assert.equal(degradedRes.degraded, true);
     assert.match(degradedRes.degradedReason ?? '', /429/);
     assert.equal(degradedRes.hits[0]?.url, 'https://example.com/raft');

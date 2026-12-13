@@ -54,19 +54,14 @@ export interface FeishuCardMessage {
   readonly actions?: readonly CardActionButton[];
 }
 
-export interface FeishuInboundEvent {
+export type FeishuInboundEvent = {
   readonly eventId: string;
-  readonly kind: 'text_message' | 'card_action';
   readonly senderId: string;
-  readonly text?: string;
-  readonly action?: {
-    readonly actionType: string;
-    readonly taskId: string;
-    readonly stateVersion: number;
-    readonly payload?: Record<string, string>;
-  };
   readonly receivedAt: string;
-}
+} & (
+  | {readonly kind: 'text_message'; readonly text: string; readonly action?: never}
+  | {readonly kind: 'card_action'; readonly action: Omit<CardActionButton, 'label'>; readonly text?: never}
+);
 
 export interface FeishuMessagingPort {
   sendText(recipientId: string, text: string, idempotencyKey: string): Promise<{messageId: string}>;

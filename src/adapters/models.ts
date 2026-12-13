@@ -62,7 +62,13 @@ export function configureModels(
   env: Record<string, string | undefined> = process.env,
   tracer?: Tracer,
 ): ConfiguredModels {
-  const models = createModels();
+  // Resolve provider credentials from the same environment as this host's model configuration.
+  const models = createModels({
+    authContext: {
+      env: async name => env[name],
+      fileExists: async () => false,
+    },
+  });
 
   if (offline) {
     const faux = fauxProvider();

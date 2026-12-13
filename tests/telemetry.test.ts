@@ -14,6 +14,24 @@ import {
 } from '../src/adapters/telemetry.ts';
 
 describe('OpenTelemetry GenAI & Langfuse/Phoenix adapter', () => {
+  test('manual spans propagate the original error without recording private exception data', async () => {
+    const telemetry = createTelemetry({mode: 'memory'});
+    try {
+      const error = new Error('private prompt');
+      error.name = 'private provider';
+      const meta = {operationName: 'chat', system: 'test', model: 'test'};
+      await assert.rejects(withGenAiSpan(telemetry.tracer, meta, async () => {
+        throw error;
+      }), thrown => thrown === error);
+      const [span] = telemetry.getFinishedSpans();
+      assert.equal(span.status.code, SpanStatusCode.ERROR);
+      assert.doesNotMatch(JSON.stringify([span.attributes, span.status, span.events]), /private/);
+      assert.equal(span.attributes['error.type'], 'operation_error');
+    } finally {
+      await telemetry.shutdown();
+    }
+  });
+
   test('official Langfuse Cloud origins select regional ingestion without treating custom roots as Langfuse', () => {
     const keys = {LANGFUSE_SECRET_KEY: 'test', LANGFUSE_PROJECT_ID: 'proj'};
     for (const region of ['', 'us.', 'jp.', 'hipaa.']) {

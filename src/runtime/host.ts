@@ -158,8 +158,6 @@ export async function startChronoMindHost(
         'Cannot mix offline and real-model mode in the same --data directory; use a separate --data directory',
       );
     }
-    store.setMeta('mode', options.mode);
-
     const counts = {model: 0, tool: 0};
     const requested = deps.telemetryMode ?? (offline ? 'noop' : 'auto');
     const telemetry = createTelemetry({
@@ -198,6 +196,8 @@ export async function startChronoMindHost(
     );
 
     cleanup.push(() => harness.close(ctx));
+    // Bind a fresh directory only after the harness is ready and can be released on failure.
+    if (!storedMode) store.setMeta('mode', options.mode);
     let closing: Promise<void> | undefined;
     return {
       dataDir,
