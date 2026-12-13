@@ -49,15 +49,25 @@ export interface ResilientExecutor {
   stop(): Promise<void>;
 }
 
+/** Undefined means permanent failure. Zero leaves the delay to exponential backoff. */
+function retryDelayFloor(error: unknown): number | undefined {
+  if (!error || typeof error !== 'object') return undefined;
+  const {status, statusCode, retryAfterMs} = error as {
+    status?: unknown; statusCode?: unknown; retryAfterMs?: unknown;
+  };
+  const codes = [status, statusCode].map(value => typeof value === 'string' ? Number(value) : value);
+  if (codes.includes(429)) {
+    return typeof retryAfterMs === 'number' && retryAfterMs > 0 ? Math.ceil(retryAfterMs) : 0;
+  }
+  if (error instanceof ExternalTransientError ||
+      codes.some(code => typeof code === 'number' && Number.isInteger(code) && code >= 500 && code <= 599)) {
+    return 0;
+  }
+  return undefined;
+}
+
 export function isTransientExternalError(error: unknown): boolean {
-  if (error instanceof ExternalRateLimitError || error instanceof ExternalTransientError) return true;
-  if (!error || typeof error !== 'object') return false;
-  const {status, statusCode} = error as {status?: unknown; statusCode?: unknown};
-  return [status, statusCode].some(value => {
-    if (typeof value !== 'number' && typeof value !== 'string') return false;
-    const code = Number(value);
-    return code === 429 || (Number.isInteger(code) && code >= 500 && code <= 599);
-  });
+  return retryDelayFloor(error) !== undefined;
 }
 
 /**
@@ -80,10 +90,10 @@ export function createResilientExecutor(options: ResilienceOptions = {}): Resili
     backoff: new DelegateBackoff<IRetryBackoffContext<unknown>, IBackoff<unknown>>((context, previous) => {
       const state = previous ? previous.next(context) : exponential.next();
       const error = 'error' in context.result ? context.result.error : undefined;
-      const minimum = error instanceof ExternalRateLimitError ? error.retryAfterMs ?? 0 : 0;
+      const minimum = retryDelayFloor(error) ?? 0;
       // Node timers above the signed 32-bit range would retry almost immediately.
       if (minimum > 2_147_483_647) throw error;
-      return {state, delay: Number.isFinite(minimum) ? Math.max(state.duration, minimum) : state.duration};
+      return {state, delay: Math.max(state.duration, minimum)};
     }),
   });
   const breakerPolicy = circuitBreaker(policy, {

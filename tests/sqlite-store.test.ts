@@ -4,25 +4,107 @@ import os from 'node:os';
 import path from 'node:path';
 import {describe, test} from 'vitest';
 import {DEFAULT_HARD_PREFERENCES, type StudyTaskRecord} from '../src/core/schemas.ts';
-import {openControlPlaneStore} from '../src/adapters/sqlite-store.ts';
+import {openControlPlaneStore, type ControlPlaneStore} from '../src/adapters/sqlite-store.ts';
+
+function acquire(store: ControlPlaneStore, key: string) {
+  const claim = store.beginIdempotency(key, 'notion');
+  assert.equal(claim.acquired, true);
+  return claim.attemptId;
+}
 
 describe('ControlPlaneStore (SQLite ledger, dedup, preferences, DAG cache)', () => {
+  test.each(['commit', 'fail'])('a late %s from a failed attempt cannot settle its retry', late => {
+    const store = openControlPlaneStore(':memory:', {now: () => 0});
+    try {
+      const key = 'retry';
+      const first = acquire(store, key);
+      store.failIdempotency(key, first, 'timed out');
+      const second = acquire(store, key);
+      const pending = store.getIdempotency(key);
+      assert.throws(() => {
+        if (late === 'commit') store.commitIdempotency(key, first, 'late result');
+        else store.failIdempotency(key, first, 'late failure');
+      }, /attempt/i);
+      assert.notEqual(first, second);
+      assert.equal(pending?.status, 'PENDING');
+      assert.equal(pending.result, undefined);
+      assert.deepEqual(store.getIdempotency(key), pending);
+      assert.equal(store.beginIdempotency(key, 'notion').acquired, false);
+      store.commitIdempotency(key, second, 'current result');
+      const replay = store.beginIdempotency(key, 'notion');
+      assert.equal(replay.acquired, false);
+      assert.equal(replay.existing.result, 'current result');
+    } finally {
+      store.close();
+    }
+  });
+
+  test('only successful settlements consume retention slots, in commit order even with a fixed clock', () => {
+    const store = openControlPlaneStore(':memory:', {now: () => 0, idempotencyRetentionWindow: 2});
+    try {
+      const first = acquire(store, 'A');
+      store.failIdempotency('A', first, 'timeout');
+      store.failIdempotency('failed', acquire(store, 'failed'), '429');
+      const retry = acquire(store, 'A');
+      store.commitIdempotency('B', acquire(store, 'B'), 'b');
+      store.commitIdempotency('A', retry, 'a');
+      const pending = acquire(store, 'pending');
+      assert.equal(store.getIdempotency('A')?.status, 'COMMITTED');
+      assert.equal(store.getIdempotency('B')?.status, 'COMMITTED');
+      store.commitIdempotency('C', acquire(store, 'C'), 'c');
+      assert.equal(store.getIdempotency('B'), undefined);
+      assert.equal(store.getIdempotency('A')?.result, 'a');
+      assert.equal(store.getIdempotency('C')?.result, 'c');
+      assert.equal(store.getIdempotency('failed')?.status, 'FAILED');
+      assert.equal(store.getIdempotency('pending')?.status, 'PENDING');
+      const next = acquire(store, 'B');
+      assert.throws(() => store.failIdempotency('B', pending, 'wrong key'), /attempt/i);
+      store.commitIdempotency('B', next, 'new b');
+      assert.equal(store.getIdempotency('A'), undefined);
+      store.commitIdempotency('pending', pending, 'done');
+    } finally {
+      store.close();
+    }
+  });
+
+  test('duplicate deliveries do not evict or refresh distinct Feishu events across restarts', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-events-'));
+    const open = () => openControlPlaneStore(path.join(dir, 'events.sqlite'), {eventDedupWindow: 2});
+    let store = open();
+    try {
+      assert.equal(store.recordInboundEventOnce('A'), true);
+      for (let i = 0; i < 20; i++) assert.equal(store.recordInboundEventOnce('A'), false);
+      assert.equal(store.recordInboundEventOnce('B'), true);
+      store.close();
+      store = open();
+      assert.equal(store.recordInboundEventOnce('B'), false);
+      assert.equal(store.recordInboundEventOnce('A'), false);
+      assert.equal(store.recordInboundEventOnce('C'), true);
+      assert.equal(store.recordInboundEventOnce('B'), false);
+      assert.equal(store.recordInboundEventOnce('C'), false);
+      assert.equal(store.recordInboundEventOnce('A'), true);
+    } finally {
+      store.close();
+      fs.rmSync(dir, {recursive: true, force: true});
+    }
+  });
+
   test('only pending entries can be settled and a late failure cannot reopen a committed write', () => {
     const store = openControlPlaneStore(':memory:');
     try {
       const key = 'write';
-      store.beginIdempotency(key, 'notion');
-      store.commitIdempotency(key, {page: 1});
-      assert.throws(() => store.failIdempotency(key, 'late'), /pending/i);
-      assert.throws(() => store.commitIdempotency(key, {page: 2}), /pending/i);
-      assert.throws(() => store.commitIdempotency('missing', {}), /pending/i);
-      assert.throws(() => store.failIdempotency('missing', {}), /pending/i);
+      const attempt = acquire(store, key);
+      store.commitIdempotency(key, attempt, {page: 1});
+      assert.throws(() => store.failIdempotency(key, attempt, 'late'), /pending/i);
+      assert.throws(() => store.commitIdempotency(key, attempt, {page: 2}), /pending/i);
+      assert.throws(() => store.commitIdempotency('missing', attempt, {}), /pending/i);
+      assert.throws(() => store.failIdempotency('missing', attempt, {}), /pending/i);
       const replay = store.beginIdempotency(key, 'notion');
       assert.equal(replay.acquired, false);
       assert.deepEqual(replay.existing?.result, {page: 1});
-      store.beginIdempotency('retry', 'notion');
-      store.failIdempotency('retry', '429');
-      assert.throws(() => store.commitIdempotency('retry', {}), /pending/i);
+      const failed = acquire(store, 'retry');
+      store.failIdempotency('retry', failed, '429');
+      assert.throws(() => store.commitIdempotency('retry', failed, {}), /pending/i);
       assert.equal(store.beginIdempotency('retry', 'notion').acquired, true);
     } finally {
       store.close();
@@ -70,11 +152,11 @@ describe('ControlPlaneStore (SQLite ledger, dedup, preferences, DAG cache)', () 
       assert.equal(dupWhilePending.acquired, false);
       assert.equal(dupWhilePending.existing?.status, 'PENDING');
 
-      store.failIdempotency('notion:mastered:t1', {reason: '429'});
+      store.failIdempotency('notion:mastered:t1', first.attemptId, {reason: '429'});
       const retryAfterFail = store.beginIdempotency('notion:mastered:t1', 'notion_write');
       assert.equal(retryAfterFail.acquired, true);
 
-      store.commitIdempotency('notion:mastered:t1', {pageId: 'page-99'});
+      store.commitIdempotency('notion:mastered:t1', retryAfterFail.attemptId, {pageId: 'page-99'});
       const replayAfterCommit = store.beginIdempotency('notion:mastered:t1', 'notion_write');
       assert.equal(replayAfterCommit.acquired, false);
       assert.equal(replayAfterCommit.existing?.status, 'COMMITTED');

@@ -21,6 +21,10 @@ export const IDEMPOTENCY_RETENTION_WINDOW = 2000;
 
 export type IdempotencyStatus = 'PENDING' | 'COMMITTED' | 'FAILED';
 
+export type IdempotencyClaim =
+  | {readonly acquired: true; readonly attemptId: number}
+  | {readonly acquired: false; readonly existing: IdempotencyRecord};
+
 export interface IdempotencyRecord {
   readonly idempotencyKey: string;
   readonly scope: string;
@@ -44,7 +48,9 @@ export interface CompensationEntry {
 
 export interface ControlPlaneStoreOptions {
   readonly now?: () => number;
+  /** Distinct accepted events, in first-seen order. */
   readonly eventDedupWindow?: number;
+  /** Successful writes, in settlement order. Failures and in-flight writes do not count. */
   readonly idempotencyRetentionWindow?: number;
 }
 
@@ -90,6 +96,7 @@ CREATE TABLE IF NOT EXISTS idempotency_ledger (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_ledger_committed ON idempotency_ledger(seq) WHERE status = 'COMMITTED';
 
 CREATE TABLE IF NOT EXISTS compensation_queue (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -142,9 +149,9 @@ export interface ControlPlaneStore {
 
   /** Idempotency ledger helpers for side-effectful external mutations. */
   getIdempotency(idempotencyKey: string): IdempotencyRecord | undefined;
-  beginIdempotency(idempotencyKey: string, scope: string): {acquired: boolean; existing?: IdempotencyRecord};
-  commitIdempotency(idempotencyKey: string, result: unknown): void;
-  failIdempotency(idempotencyKey: string, errorPayload: unknown): void;
+  beginIdempotency(idempotencyKey: string, scope: string): IdempotencyClaim;
+  commitIdempotency(idempotencyKey: string, attemptId: number, result: unknown): void;
+  failIdempotency(idempotencyKey: string, attemptId: number, errorPayload: unknown): void;
 
   /** Cross-process durable compensation queue (distinct from in-process cockatiel retries). */
   enqueueCompensation(idempotencyKey: string, operation: string, payload: unknown, lastError?: string): void;
@@ -221,8 +228,11 @@ export function openControlPlaneStore(
         .prepare('INSERT OR IGNORE INTO feishu_event_dedup (event_id, received_at) VALUES (?, ?)')
         .run(eventId, nowIso());
       if (result.changes === 0) return false;
+      // Ignored inserts can leave gaps in AUTOINCREMENT. Count stored rows instead.
       db.prepare(
-        'DELETE FROM feishu_event_dedup WHERE seq <= (SELECT COALESCE(MAX(seq), 0) - ? FROM feishu_event_dedup)',
+        `DELETE FROM feishu_event_dedup WHERE seq <= (
+           SELECT seq FROM feishu_event_dedup ORDER BY seq DESC LIMIT 1 OFFSET ?
+         )`,
       ).run(eventDedupWindow);
       return true;
     });
@@ -264,42 +274,42 @@ export function openControlPlaneStore(
     return row ? mapIdempotencyRow(row) : undefined;
   }
 
-  function beginIdempotency(
-    idempotencyKey: string,
-    scope: string,
-  ): {acquired: boolean; existing?: IdempotencyRecord} {
+  function beginIdempotency(idempotencyKey: string, scope: string): IdempotencyClaim {
     if (!idempotencyKey.trim()) throw new Error('idempotencyKey must be non-empty');
     return runTx(() => {
       const existing = getIdempotency(idempotencyKey);
-      if (existing) {
-        if (existing.status === 'FAILED') {
-          const ts = nowIso();
-          db.prepare('UPDATE idempotency_ledger SET status = ?, updated_at = ? WHERE idempotency_key = ?').run(
-            'PENDING',
-            ts,
-            idempotencyKey,
-          );
-          return {acquired: true};
-        }
-        return {acquired: false, existing};
-      }
+      if (existing && existing.status !== 'FAILED') return {acquired: false, existing};
+      // BEGIN IMMEDIATE serializes acquisition. A fresh AUTOINCREMENT seq fences
+      // old callbacks even after a retry, a restart or eviction and reuse of the key.
       const ts = nowIso();
-      db.prepare(
-        'INSERT INTO idempotency_ledger (idempotency_key, scope, status, result_json, created_at, updated_at) VALUES (?, ?, ?, NULL, ?, ?)',
-      ).run(idempotencyKey, scope, 'PENDING', ts, ts);
-      db.prepare(
-        "DELETE FROM idempotency_ledger WHERE status = 'COMMITTED' AND seq <= (SELECT COALESCE(MAX(seq), 0) - ? FROM idempotency_ledger)",
-      ).run(idempotencyRetentionWindow);
-      return {acquired: true};
+      const row = db.prepare(
+        `INSERT OR REPLACE INTO idempotency_ledger (idempotency_key, scope, status, created_at, updated_at)
+         VALUES (?, ?, 'PENDING', ?, ?) RETURNING seq`,
+      ).get(idempotencyKey, existing?.scope ?? scope, existing?.createdAt ?? ts, ts) as {seq: number};
+      return {acquired: true, attemptId: row.seq};
     });
   }
 
-  function settleIdempotency(key: string, status: 'COMMITTED' | 'FAILED', result: unknown): void {
-    const {changes} = db.prepare(
-      `UPDATE idempotency_ledger SET status = ?, result_json = ?, updated_at = ?
-       WHERE idempotency_key = ? AND status = 'PENDING'`,
-    ).run(status, JSON.stringify(result ?? null), nowIso(), key);
-    if (!changes) throw new Error('Idempotency entry must be PENDING to settle');
+  function settleIdempotency(key: string, attemptId: number, status: 'COMMITTED' | 'FAILED', result: unknown): void {
+    const payload = JSON.stringify(result ?? null);
+    runTx(() => {
+      // Only the matching attempt can replace its row. Its new seq orders settlements
+      // independently of when the key was created or whether the clock advanced.
+      const {changes} = db.prepare(
+        `INSERT OR REPLACE INTO idempotency_ledger
+           (idempotency_key, scope, status, result_json, created_at, updated_at)
+         SELECT idempotency_key, scope, ?, ?, created_at, ?
+         FROM idempotency_ledger WHERE idempotency_key = ? AND seq = ? AND status = 'PENDING'`,
+      ).run(status, payload, nowIso(), key, attemptId);
+      if (!changes) throw new Error('No matching PENDING idempotency attempt');
+      if (status === 'COMMITTED') {
+        db.prepare(
+          `DELETE FROM idempotency_ledger WHERE status = 'COMMITTED' AND seq <= (
+             SELECT seq FROM idempotency_ledger WHERE status = 'COMMITTED' ORDER BY seq DESC LIMIT 1 OFFSET ?
+           )`,
+        ).run(idempotencyRetentionWindow);
+      }
+    });
   }
 
   function enqueueCompensation(
@@ -519,8 +529,8 @@ export function openControlPlaneStore(
     recordInboundEventOnce,
     getIdempotency,
     beginIdempotency,
-    commitIdempotency: (key, result) => settleIdempotency(key, 'COMMITTED', result),
-    failIdempotency: (key, error) => settleIdempotency(key, 'FAILED', error),
+    commitIdempotency: (key, attemptId, result) => settleIdempotency(key, attemptId, 'COMMITTED', result),
+    failIdempotency: (key, attemptId, error) => settleIdempotency(key, attemptId, 'FAILED', error),
     enqueueCompensation,
     listPendingCompensations,
     markCompensationResolved,

@@ -148,13 +148,18 @@ describe('external port mocks and resilience', () => {
     }
   });
 
-  test('Retry-After is a lower bound even above the exponential backoff cap', async () => {
+  test.each([
+    ['ExternalRateLimitError', new ExternalRateLimitError('wait', 120)],
+    ['status', {status: 429, retryAfterMs: 120}],
+    ['statusCode', {statusCode: 429, retryAfterMs: 120}],
+    ['string statusCode', {statusCode: '429', retryAfterMs: 120}],
+  ] as const)('Retry-After is a lower bound above the backoff cap for %s', async (_, error) => {
     const executor = createResilientExecutor({minTimeMs: 0, initialDelayMs: 1, maxDelayMs: 2, maxAttempts: 1});
     const attempts: number[] = [];
     try {
       await executor.execute(async () => {
         attempts.push(performance.now());
-        if (attempts.length === 1) throw new ExternalRateLimitError('wait', 120);
+        if (attempts.length === 1) throw error;
       });
       assert.equal(attempts.length, 2);
       assert.ok(attempts[1] - attempts[0] >= 115);
