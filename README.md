@@ -76,7 +76,9 @@ npm.cmd run start:feishu -- --data $data
 
 ## 追踪配置
 
-飞书常驻模式使用内存追踪，不向外部服务导出。一次性 DeepSeek 自检和默认配置的真实模型宿主使用 [Langfuse Cloud OTLP/HTTP](https://langfuse.com/integrations/native/opentelemetry)。同时填写 `LANGFUSE_SECRET_KEY` 和 `LANGFUSE_PROJECT_ID` 启用导出。两项都留空时关闭导出，只填一项时启动会报错。模型和工具自动记录调用状态，模型还记录用量、缓存命中比例和 SDK 估算费用。自动埋点不发送对话内容、工具参数或错误正文。
+飞书常驻模式、`npm.cmd run check:real` 和 `npm.cmd run check:planning-real` 都只在内存中记录追踪数据，不向外部服务导出。
+
+默认配置的真实模型宿主可通过 [Langfuse Cloud OTLP/HTTP](https://langfuse.com/integrations/native/opentelemetry) 导出追踪数据。同时填写 `LANGFUSE_SECRET_KEY` 和 `LANGFUSE_PROJECT_ID` 启用导出。两项都留空时关闭导出，只填一项时启动会报错。模型和工具自动记录调用状态，模型还记录用量、缓存命中比例和 SDK 估算费用。自动埋点不发送对话内容、工具参数或错误正文。
 
 美区可将 `OTEL_EXPORTER_OTLP_ENDPOINT` 设为 `https://us.cloud.langfuse.com/api/public/otel`。官方区域 HTTPS 根地址也会自动补齐 Langfuse 路径。切换本地 Phoenix 时改为 `http://127.0.0.1:6006`，原有 Langfuse 配置可保留。基础地址会自动补齐 `/v1/traces`，也可传入已有此后缀的完整地址。仅官方区域 HTTPS 地址和本机回环地址的 `/api/public/otel` 路径会使用 Langfuse 请求头。离线宿主默认关闭追踪导出。
 

@@ -116,7 +116,7 @@ function renderCard(card: FeishuCardMessage) {
   return {
     header: {title: {tag: 'plain_text', content: card.title}},
     elements: [
-      {tag: 'div', text: {tag: 'plain_text', content: card.bodyMarkdown}},
+      {tag: 'div', text: {tag: 'lark_md', content: card.bodyMarkdown}},
       {tag: 'action', actions: card.actions?.map(({label, ...value}) => ({
         tag: 'button', text: {tag: 'plain_text', content: label}, value,
       }))},

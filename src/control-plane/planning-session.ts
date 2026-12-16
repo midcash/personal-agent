@@ -179,8 +179,9 @@ export function createPlanningSession(deps: Dependencies) {
     } catch {
       return clarify('请提供未来的有效截止日期和时刻。');
     }
-    store.setMeta('planning_clarification', '');
-    return offer(reviewed, deadline);
+    const reply = await offer(reviewed, deadline);
+    if (typeof reply !== 'string') store.setMeta('planning_clarification', '');
+    return reply;
   }
 
   async function processEvent(event: FeishuInboundEvent) {

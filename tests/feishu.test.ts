@@ -109,6 +109,7 @@ test('SDK speaks to a local provider, guards calendar identity, paginates, maps 
   await replies.sendCard(owner, {title: 'offer', bodyMarkdown: 'test',
     actions: [{label: '确认', taskId: '123456789abc', actionType: 'confirm', stateVersion: 2}]}, randomUUID());
   const content = JSON.parse(String(requests.at(-1)?.body.content));
+  expect(content.elements[0].text).toEqual({tag: 'lark_md', content: 'test'});
   expect(content.elements[1].actions[0].value).toEqual({taskId: '123456789abc', actionType: 'confirm', stateVersion: 2});
   expect(requests.filter(r => r.method === 'POST' && r.path.includes('/calendars/')).map(r => r.path))
     .toEqual(['/calendar/v4/calendars/test/events']);

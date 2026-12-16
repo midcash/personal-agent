@@ -14,7 +14,8 @@ function normalizeClocks(source: string) {
   return source.replace(/(?<!\d)(上午|下午|晚上|凌晨|中午)?\s*([01]?\d|2[0-3])\s*(?:[:：]([0-5]\d)|点(?:([0-5]?\d)分?|半)?)(?!\d)/g,
     (raw, period, h, mm, mins) => {
       let hour = Number(h);
-      if (hour < 12 && ['下午', '晚上', '中午'].includes(period)) hour += 12;
+      if (hour === 12 && (period === '晚上' || period === '凌晨')) hour = 0;
+      else if (hour < 12 && ['下午', '晚上', '中午'].includes(period)) hour += 12;
       const minutes = mm ?? mins ?? (raw.endsWith('半') ? '30' : '00');
       return String(hour).padStart(2, '0') + ':' + minutes.padStart(2, '0');
     });
@@ -24,7 +25,7 @@ function clockValues(source: string) {
   return new Set(normalizeClocks(source).match(/(?<!\d)(?:[01]\d|2[0-3]):[0-5]\d(?!\d)/g));
 }
 
-const singleBoundary = /(\d{2}:\d{2})\s*(?:以|之)?(前|后)\s*(?:勿扰|(?:不(?:要)?(?:再)?|别|禁止)(?:给我)?(?:安排|排|打扰))/g;
+const singleBoundary = /(\d{2}:\d{2})\s*(?:以|之)?(前|后)\s*(?:勿扰|(?:不要?|别|禁止)再?(?:给我)?(?:安排|排|打扰))/g;
 
 function normalizeBans(source: string) {
   // “不要在晚上9点后安排” and “晚上9点后不要安排” express the same boundary.

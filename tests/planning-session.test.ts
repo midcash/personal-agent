@@ -4,7 +4,7 @@ import {once} from 'node:events';
 import os from 'node:os';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {onTestFinished, test, expect} from 'vitest';
+import {onTestFinished, test, expect, vi} from 'vitest';
 import {fauxAssistantMessage} from '@earendil-works/pi-ai/providers/faux';
 import {startChronoMindHost} from '../src/runtime/host.ts';
 import {createPlanningSession} from '../src/control-plane/planning-session.ts';
@@ -110,6 +110,21 @@ test('GOAL-01 PREF-01 CAL-01 REC-01 two real Harness turns, zero writes before t
   expect(f.host.counts.model).toBe(2);
   expect(f.host.store.readReplay().filter(e => e.operation === 'readback')).toHaveLength(2);
   expect(JSON.stringify(f.host.store.readReplay())).not.toMatch(/接口入门|准备演示|术语表|owner|dedicated/);
+});
+
+test('GOAL-01 keep the clarification draft until a proposal is available', async () => {
+  const f = await fixture([{kind: 'ask', question: '几点截止？'}]);
+  await f.send(text('明天准备演示'));
+  const draft = f.host.store.getMeta('planning_clarification');
+  expect(draft).toContain('明天准备演示');
+  vi.spyOn(f.calendar, 'listPrimaryBusy').mockRejectedValueOnce(new Error('unavailable'));
+  await f.send(text('18:00 截止'));
+  expect(f.latest()).toBeUndefined();
+  expect(f.host.store.getMeta('planning_clarification')).toBe(draft);
+  await f.send(text('18:00 截止'));
+  expect(f.latest().status).toBe('offered');
+  expect(f.host.store.getMeta('planning_clarification')).toBe('');
+  expect(f.writes).toHaveLength(0);
 });
 
 test('CAL-03 REC-03 new primary conflict invalidates old text and button after restart, refusal preserves events', async () => {
@@ -275,6 +290,9 @@ test('AUTH-01 AUTH-03 reject model authority, other owners and cross-calendar re
   expect(f.latest()).toBeUndefined();
   expect(f.writes).toHaveLength(0);
   expect(() => createPlanningSession({...f.host, owner: 'other', calendar: f.calendar, messaging: f.messaging})).toThrow();
+  const calendar = {...f.calendar, studyCalendarId: 'other-calendar'};
+  expect(() => createPlanningSession({...f.host, owner: 'owner', calendar, messaging: f.messaging}))
+    .toThrow('Planning identity mismatch');
 });
 
 test.each([
@@ -308,6 +326,10 @@ test('PREF-01 explicit per-goal limits are shown, applied and preserved across u
 test.each([
   ['晚上 21 点后不排任务', '21:00', '08:30'],
   ['晚上9点以后别安排', '21:00', '08:30'],
+  ['晚上9点后别再安排', '21:00', '08:30'],
+  ['晚上9点后禁止再排', '21:00', '08:30'],
+  ['晚上12点后不排', '00:00', '08:30'],
+  ['凌晨12点后不排', '00:00', '08:30'],
   ['上午 11 点前别排任务', '23:00', '11:00'],
 ])('PREF-01 honor a one-sided restriction %s and preserve the other boundary', async (rule, start, end) => {
   const quietHours = {start, end};
