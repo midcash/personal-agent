@@ -16,6 +16,7 @@ interface Dependencies {
   calendar: PlanningCalendar;
   messaging: Pick<FeishuMessagingPort, 'sendText' | 'sendCard'>;
   owner: string;
+  onReplay?: (entry: Replay) => void;
 }
 
 const expiredReply = '提案已过期，未写入日历。请重新提供目标和未来的截止日期与时间。';
@@ -58,7 +59,9 @@ export function createPlanningSession(deps: Dependencies) {
   if (!owner || !calendar.studyCalendarId || (bound && bound !== identity)) throw new Error('Planning identity mismatch');
   if (!bound) store.setMeta('planning_binding', identity);
   function log(entry: Omit<Replay, 'at' | 'format'>) {
-    store.appendReplay({...entry, at: nowInDefaultZone(now()), format: 1});
+    const record = {...entry, at: nowInDefaultZone(now()), format: 1 as const};
+    store.appendReplay(record);
+    deps.onReplay?.(record);
   }
   const ctx = {store, calendar, now, log};
 
