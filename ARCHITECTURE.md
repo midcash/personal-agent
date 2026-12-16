@@ -8,7 +8,7 @@
 - **宿主自检。** [CLI](src/runtime/server.ts) 解析模式和时间，离线时阻止本进程的 `fetch` 和 Socket 连接，真实模式按白名单加载环境变量。输出启动信息后关闭宿主并释放锁。
 - **飞书（可选集成）。** [常驻入口](src/runtime/feishu-server.ts) 独立启动 DeepSeek 宿主。校验专属日历身份与角色后，长连接接收私聊和新版卡片回调。收到操作先快速响应，再由单用户队列顺序处理。停止时关闭连接、等待队列结束并释放宿主。
 
-上述入口均通过[宿主](src/runtime/host.ts)取得数据目录的排他锁，打开控制库，装配追踪、模型、基础扩展和 Harness。嵌入式调用方可通过 `startChronoMindHost` 运行持久化会话。离线模式使用 `faux` 并禁用联网工具，不改变其他宿主的网络连接。指定 `blockNetworkInOffline: true` 还可禁止该宿主的自动追踪导出，内存追踪仍可用。
+Console 进程本身不装配宿主；创建会话时由 [sessions](src/runtime/console/sessions.ts) 为每个会话启动临时宿主。宿主自检、飞书入口和嵌入式调用方通过[宿主](src/runtime/host.ts)取得数据目录的排他锁，打开控制库，装配追踪、模型、基础扩展和 Harness。离线模式使用 `faux` 并禁用联网工具，不改变其他宿主的网络连接。指定 `blockNetworkInOffline: true` 还可禁止该宿主的自动追踪导出，内存追踪仍可用。
 
 基础扩展注册时钟、网页工具和持久化 Alarm。到期后写入 `AlarmFired` 并完成定时任务，尚未接通主动复盘消息或定时日历写入。
 
@@ -38,7 +38,7 @@ Node.js / TypeScript，基于 `@earendil-works/pi-durable` 和 `@earendil-works/
 
 1. **页面与接口。** Fastify 从 Vite 构建目录提供静态资源。[React 入口](src/web/main.tsx) 渲染会话与提案，[设置页](src/web/preferences.tsx) 管理外观、偏好与测试控制，[工作区](src/web/workspace.tsx) 展示[日历](src/web/calendar.tsx)和[壁纸](src/web/wallpaper.tsx)。[API 客户端](src/web/api.ts) 通过同源 HTTP 访问服务，前后端共享 L0 [console-contracts](src/core/console-contracts.ts) 类型。
 2. **会话与时间。** L3 [routes](src/runtime/console/routes.ts) 校验请求，在进程内维护会话索引。[sessions](src/runtime/console/sessions.ts) 为每个会话创建临时宿主并串行处理请求。业务时钟取[示例](src/runtime/console/scenarios.ts)的固定时间或建会话时的系统时间，之后仅按手动设置变化。调整这个值尚不能驱动到期业务。
-3. **规划与日历。** 文本和确认操作转换为现有 `FeishuInboundEvent` 结构，经模拟消息适配器接收回复，无需连接飞书。L1 [console-model](src/adapters/console-model.ts) 提供离线固定任务，也可选已配置的真实模型。两者复用规划会话的日期解析、偏好校验、排期和[写前复核与回读](src/control-plane/calendar-write.ts)。L1 [console-calendar](src/adapters/console-calendar.ts) 包装内存模拟日历并支持单次故障注入。页面的提案来自控制库，实际事件来自模拟日历。
+3. **规划与日历。** 文本和确认操作转换为现有 `FeishuInboundEvent` 结构，由规划会话直接处理，回复通过模拟消息适配器发送并记录，无需连接飞书。L1 [console-model](src/adapters/console-model.ts) 提供离线固定任务，也可选已配置的真实模型。两者复用规划会话的日期解析、偏好校验、排期和[写前复核与回读](src/control-plane/calendar-write.ts)。L1 [console-calendar](src/adapters/console-calendar.ts) 包装内存模拟日历并支持单次故障注入。页面的提案来自控制库，实际事件来自模拟日历。
 4. **诊断与追踪。** `--dev` 开启[只读诊断接口](README.md#本地网页工作台)，分别查询控制库和模拟日历。每次收件创建独立根 Span，以显式上下文关联模型 Span。规划回放的受限字段用于日志和 Span 事件。按运行编号定位回放区间，诊断接口不返回原始对话。默认不导出，外部 OTLP 只在真实模型模式显式启用。
 
 ### 其他运行能力
