@@ -53,3 +53,20 @@ test('Console rejects foreign origins, unconfigured models, invalid input and no
   expect((await app.inject({url: root, method: 'POST', payload: {data: '.'}})).statusCode).toBe(400);
   expect((await app.inject({url: '/diagnostics/sessions/x/state'})).statusCode).toBe(404);
 });
+
+test('CAL-03: manual calendar event invalidates v1, no writes until v2 is confirmed', async () => {
+  const {app, send, message, decide} = fixture();
+  const state = await message(await send(), '后天 18:00 前准备演示');
+  const {start, end} = state.plans[0].slots[0];
+  const blocked = await send('/'+state.id+'/calendar/events', {start, end, title: '会议'});
+  expect(blocked.plans[0].slots[0].conflict).toBe(true);
+  const next = await decide(state);
+  expect(next.plans.map(p=>p.status)).toEqual(['invalid','offered']);
+  expect(next.calendar.study).toHaveLength(0);
+  expect((await decide(state)).calendar.study).toHaveLength(0);
+  const done = await decide(next);
+  expect(done.status).toBe('done');
+  expect(done.calendar.primary).toEqual(blocked.calendar.primary);
+  const days = await app.inject({url:'/api/console/days?anchor=2026-12-31&count=7&offset=7'});
+  expect(days.json()[0]).toBe('2027-01-04');
+});

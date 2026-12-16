@@ -34,6 +34,8 @@ Node.js / TypeScript，基于 `@earendil-works/pi-durable` 和 `@earendil-works/
 
 ### Console 本地网页工作台
 
+- [Web](src/web/main.tsx) 由 Vite 构建，React 渲染会话、提案和偏好。[工作区](src/web/workspace.tsx) 管理可扩展标签，内置[日历](src/web/calendar.tsx)与[壁纸](src/web/wallpaper.tsx)。浏览器只通过同源 HTTP 获取业务数据，仅引用 L0 的 Console 类型。Fastify 从构建目录提供静态资源，不导入浏览器模块。
+
 - L0 [console-contracts](src/core/console-contracts.ts) 定义浏览器和 HTTP 共用的数据类型。L1 [console-model](src/adapters/console-model.ts) 为离线规划提供固定任务，日期解析、偏好复核和排期仍由原业务处理。
 - L3 [console-server](src/runtime/console-server.ts) 在回环地址启动 Fastify。[routes](src/runtime/console/routes.ts) 校验同源请求和输入，[sessions](src/runtime/console/sessions.ts) 为每个会话创建独立的临时宿主、模拟时钟、消息与日历。每个会话的请求按序执行，提案来自控制库，实际事件来自模拟日历。
 - Console 仅维护本次服务进程内的会话。刷新页面可重新获取，正常关闭后清理本次新建的临时目录。异常退出后临时目录可能残留，不能作为恢复依据。

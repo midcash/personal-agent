@@ -1,8 +1,20 @@
 import Fastify from 'fastify';
 import {z, ZodError} from 'zod';
+import {addDays, DEFAULT_TIME_ZONE, instant, nowInDefaultZone, range} from '../../core/calendar-time.ts';
+import {randomUUID} from 'node:crypto';
 import {ConsoleError, openSession, type ConsoleSession, type Settings} from './sessions.ts';
 
 const prefix = '/api/console';
+function parseInterval(start: string, end: string) {
+  try {
+    range(start, end);
+    const pair = [start, end].map(t => nowInDefaultZone(instant(t)));
+    if (pair[0].slice(0,10) !== pair[1].slice(0,10) || pair[0] < '1900' || pair[1] >= '2200') throw new Error();
+    return pair;
+  } catch {
+    throw new ConsoleError('请选择同一天的有效起止时间');
+  }
+}
 const path = prefix + '/sessions/:id';
 const mode = z.enum(['mock', 'flash', 'pro']);
 const eventId = z.string().min(1).max(100);
@@ -58,6 +70,25 @@ export function createConsole(settings: Settings) {
   app.get(path + '/calendar', async req => {
     const s = get(req.params);
     return s.serial(s.agenda);
+  });
+  app.get(prefix + '/days', async req => {
+    const {anchor, count, offset} = z.object({
+      anchor: z.iso.date(), count: z.coerce.number().pipe(z.union([z.literal(3), z.literal(7)])),
+      offset: z.coerce.number().int().min(-7).max(7),
+    }).parse(req.query);
+    const first = count === 7 ? (new Date(anchor).getUTCDay() + 6) % 7 : 0;
+    return Array.from({length: count}, (_, i) => addDays(anchor, i + offset - first));
+  });
+  app.post(path + '/calendar/events', async req => {
+    const s = get(req.params);
+    const data = z.strictObject({
+      title: z.string().trim().min(1).max(80), start: z.string(), end: z.string(),
+    }).parse(req.body);
+    const [start, end] = parseInterval(data.start, data.end);
+    return s.serial(async () => {
+      s.calendar.seedPrimaryEvent({id: randomUUID(), title: data.title, start, end, timeZone: DEFAULT_TIME_ZONE});
+      return s.snapshot();
+    });
   });
   app.patch(path + '/model', async req => {
     const s = get(req.params);

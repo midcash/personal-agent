@@ -135,7 +135,7 @@ export async function openSession(model: ModelMode, settings: Settings) {
   }
 
   return {
-    id, summary, snapshot, serial, deliver, agenda, runs,
+    id, summary, snapshot, serial, deliver, agenda, runs, calendar,
     switchModel(next: ModelMode) {
       if ((next === 'mock') !== (model === 'mock')) throw new ConsoleError('切换离线与真实模型需要新建会话');
       model = next;
