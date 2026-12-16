@@ -1,0 +1,39 @@
+import {test, expect} from 'vitest';
+import {DEFAULT_HARD_PREFERENCES as base} from '../src/core/schemas.ts';
+import {IntentSchema, resolveDeadline, schedule, stillFits, type Goal, type Plan} from '../src/core/planning.ts';
+
+const now = Date.parse('2026-12-31T08:00:00+08:00');
+const goal: Goal = {
+  kind: 'plan', goal: '完成演示', day: '下周一', time: '18:00', soft: ['术语表'], constraints: {},
+  tasks: [
+    {title: '熟悉接口', output: '术语表', minutes: 45, effort: 'deep'},
+    {title: '联调', output: '可运行脚本', minutes: 45, effort: 'deep'},
+    {title: '模拟', output: '演示录像', minutes: 45, effort: 'light'},
+  ],
+};
+const deadline = resolveDeadline(goal, now);
+const empty = {busy: [], study: []};
+
+test('GOAL-01 dates are server-resolved and the model cannot request a write', () => {
+  expect(deadline).toEqual('2027-01-04T18:00:00+08:00');
+  expect(resolveDeadline({...goal, day: '明天'}, now)).toBe('2027-01-01T18:00:00+08:00');
+  expect(() => resolveDeadline({...goal, day: '2027-02-29'}, now)).toThrow();
+  expect(IntentSchema.safeParse({...goal, approved: true}).success).toBe(false);
+  expect(IntentSchema.safeParse({...goal, tasks: [{...goal.tasks[0], output: ''}]}).success).toBe(false);
+});
+
+test('PREF-01 applies overnight silence, buffers, existing events and daily limits across days', () => {
+  const prefs = {...base, quietHours: {start: '22:00', end: '10:00'}};
+  const busy = [{start: '2026-12-31T09:00:00+08:00', end: '2026-12-31T10:05:00+08:00'}];
+  const snapshot = {busy, study: []};
+  const slots = schedule(goal, now, deadline, prefs, snapshot, () => 'key')!;
+  expect(slots.map(s => s.start.slice(0,16))).toEqual(['2026-12-31T10:20', '2026-12-31T14:30', '2027-01-01T10:00']);
+  const plan: Plan = {goal, deadline, preferences: prefs, base, slots, id: '1', version: 1, status: 'offered'};
+  expect(stillFits(plan, now, snapshot)).toBe(true);
+  expect(stillFits(plan, now, {busy: [slots[1]], study: []})).toBe(false);
+  const study = [{...slots[2], id: 'other', calendarId: 'study', timeZone: base.timeZone}];
+  expect(stillFits(plan, now, {busy, study})).toBe(false);
+  expect(schedule(goal, now, '2026-12-31T23:00:00+08:00', prefs, snapshot, () => 'key')).toBeUndefined();
+  expect(schedule(goal, now, '2026-12-31T23:00:00+08:00', {...prefs, dailyCapMinutes: 135}, snapshot, () => 'key')).toHaveLength(3);
+  expect(schedule(goal, now, deadline, {...prefs, slotMaxMinutes: 40}, empty, () => 'key')).toBeUndefined();
+});

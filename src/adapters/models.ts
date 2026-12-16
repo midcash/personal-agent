@@ -19,6 +19,11 @@ export interface ConfiguredModels {
   readonly availableModels: readonly ModelRef[];
 }
 
+export interface ModelOptions {
+  offlineResponse?: FauxResponseFactory;
+  boundedPlanning?: boolean;
+}
+
 function parseOptionalJsonObject(raw: string): JsonObject | null {
   try {
     const parsed = JSON.parse(raw);
@@ -61,6 +66,7 @@ export function configureModels(
   onModelCall: () => void,
   env: Record<string, string | undefined> = process.env,
   tracer?: Tracer,
+  options: ModelOptions = {},
 ): ConfiguredModels {
   // Resolve provider credentials from the same environment as this host's model configuration.
   const models = createModels({
@@ -77,7 +83,7 @@ export function configureModels(
       ...base,
       streamSimple: (...args) => {
         onModelCall();
-        faux.appendResponses([respondOffline]);
+        faux.appendResponses([options.offlineResponse ?? respondOffline]);
         return traceModelStream(tracer, args[0], () => base.streamSimple(...args));
       },
     });
@@ -117,6 +123,15 @@ export function configureModels(
     getModels: () => configured,
     streamSimple: ((...args: Parameters<typeof provider.streamSimple>) => {
       onModelCall();
+      if (options.boundedPlanning) {
+        const timeout = AbortSignal.timeout(30_000);
+        const signal = args[2]?.signal;
+        args[2] = {
+          ...args[2], maxRetries: 0, maxTokens: 900, temperature: 0,
+          samplingParams: {...args[2]?.samplingParams, response_format: {type: 'json_object'}},
+          signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+        };
+      }
       return traceModelStream(tracer, args[0], () => provider.streamSimple(...args));
     }) as typeof provider.streamSimple,
   });

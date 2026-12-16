@@ -6,7 +6,7 @@ ChronoMind 是一个根据实际进度调整日程的个人规划 Agent。目标
 
 仓库目前提供持久化宿主、SQLite 存储、定时唤醒原语、模型适配、网页工具和调用追踪。可以运行离线检查，也可以选择验证真实模型。
 
-飞书消息与日历目前只有接口和模拟实现。启动命令执行一次检查后退出，尚不能采集屏幕、主动发起复盘或更新真实日历。各模块的接入状态和恢复限制见[架构与模块地图](ARCHITECTURE.md)。
+默认启动命令执行一次检查后退出。[飞书常驻模式](#飞书常驻模式)支持单人提出目标、澄清期限、确认排期和回读新日程。当前不能采集屏幕、日间顺延、主动复盘或删除事件。各模块的接入状态和恢复限制见[架构与模块地图](ARCHITECTURE.md)，交付进度见[路线图](docs/roadmap.md)。
 
 ## 快速开始
 
@@ -40,9 +40,38 @@ npm.cmd run start:deepseek -- --data $data
 
 使用 `npm.cmd run check:real` 单独检查快、强两档模型。脚本创建全新临时宿主数据目录，按不同模型 ID 各发一次固定短请求，最多两次，每次最多 64 个输出 token，30 秒超时，关闭重试和工具。检查回复、调用次数和内存 Span 后清理临时目录，不向外部追踪服务导出。默认 `npm.cmd run check` 不会执行此脚本。
 
+另用 `npm.cmd run check:planning-real` 验证目标规划。该脚本在全新临时目录中用快模型处理两条合成输入，每次最多 900 个输出 token、限时 30 秒、无重试。第一次应追问期限，补充后应给出两项各 30 分钟的任务。脚本断言确认前零写入、确认后两项回读一致。飞书和日历均为模拟，脚本结束后释放宿主并清理临时目录。两个真实检查都不纳入默认离线检查。
+
+## 飞书常驻模式
+
+此模式会向 DeepSeek 发送目标与相关上下文，收发真实消息，并在用户确认后创建日程。只在明确授权的测试范围内启动。保持电脑开机和联网，同一应用只运行一个测试实例。
+
+1. 在飞书自建测试应用启用机器人。按[官方卡片机器人教程](https://open.feishu.cn/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/quick-start)配置应用身份的单聊接收 `im:message.p2p_msg:readonly` 和机器人发送 `im:message:send_as_bot` 权限。在事件配置中订阅 `im.message.receive_v1`，在回调配置中订阅新版 `card.action.trigger`，两处均选择长连接。开通下文列出的日历权限，确保配置生效且测试账号可使用应用。
+2. 准备一个专属测试共享日历，让测试账号能在飞书中看到它，给应用 `writer` 或 `owner` 角色。主日历只查忙闲。子日历必须是 `shared` 类型，启动时检查日历 ID、类型和角色。
+3. 按 [.env.example](.env.example) 在本地设置 DeepSeek 密钥、飞书应用 ID 与密钥、测试用户在该应用下的 `FEISHU_OWNER_OPEN_ID` 和专属测试子日历 `FEISHU_CALENDAR_ID`。旧键 `FEISHU_STUDY_CALENDAR_ID` 可兼容，两个值冲突时拒绝启动。不要在聊天中发送凭证。
+4. 在项目根目录运行以下命令，看到 `chronomind.feishu.connected` 后开始私聊。按 Ctrl+C 关闭。首次测试用全新目录，检查中断恢复时沿用该次测试目录。
+
+```powershell
+$data = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
+npm.cmd run start:feishu -- --data $data
+```
+
+**权限排查**
+
+如果接口返回 `99991672`，先核对飞书后台的**应用身份权限**及当前生效版本。按最小范围分别检查日历信息 `calendar:calendar:read`、主日历忙闲 `calendar:calendar.free_busy:read`、读取日程 `calendar:calendar.event:read` 和创建日程 `calendar:calendar.event:create`。不需要日程更新或删除权限。应用的接口权限和测试日历上的写入角色都要满足。连接成功只表明长连接握手完成，私聊收发和卡片回调需分别实测。参见[飞书权限申请说明](https://open.feishu.cn/document/faq/trouble-shooting/how-to-fix-the-99991672-error?lang=zh-CN)。
+
+**验收步骤**
+
+- 私聊发送“准备一次工具调用演示，喜欢先看术语表，23:00 到 08:30 勿扰”。应先追问截止时间，此时日历无写入。再回复“明天 18:00 截止，先整理术语表，再调试一次工具调用，各 30 分钟”。
+- 核对提案的顺序、产出、时段和约束。按固定 UTC+8 处理今天、明天、后天、周几和明确日期。只安排近期 14 天内的至多 8 项任务，偏好仅用于本次规划。没有可行安排时不写入。
+- 点原卡片确认，或发送“确认 提案编号”。单独发送“确认”不会创建日程。临时新增冲突时原提案失效，新提案需要再次确认。拒绝可点击按钮或发送“拒绝 提案编号”。
+- 收到结果后在手机端核对专属日历中的标题、时间和数量，主日历、固定事件及无关事件保持不变。重复点击、旧确认均不应多建日程。发送“查看排期”可查看最近状态，写入未决时先核对外部结果。测试事件不会被应用自动清理。
+
+常驻模式不监听公网端口，默认目录为 `.chronomind/feishu`。保留目录以便核对历史，实际会话和业务库可能含私人内容，请勿提交或分享。只对外提供必要的脱敏验收摘要。
+
 ## 追踪配置
 
-真实模式默认使用 [Langfuse Cloud OTLP/HTTP](https://langfuse.com/integrations/native/opentelemetry)。同时填写 `LANGFUSE_SECRET_KEY` 和 `LANGFUSE_PROJECT_ID` 启用导出。两项都留空时关闭导出，只填一项时启动会报错。模型和工具自动记录调用状态，模型还记录用量、缓存命中比例和 SDK 估算费用。自动埋点不发送对话内容、工具参数或错误正文。
+飞书常驻模式使用内存追踪，不向外部服务导出。一次性 DeepSeek 自检和默认配置的真实模型宿主使用 [Langfuse Cloud OTLP/HTTP](https://langfuse.com/integrations/native/opentelemetry)。同时填写 `LANGFUSE_SECRET_KEY` 和 `LANGFUSE_PROJECT_ID` 启用导出。两项都留空时关闭导出，只填一项时启动会报错。模型和工具自动记录调用状态，模型还记录用量、缓存命中比例和 SDK 估算费用。自动埋点不发送对话内容、工具参数或错误正文。
 
 美区可将 `OTEL_EXPORTER_OTLP_ENDPOINT` 设为 `https://us.cloud.langfuse.com/api/public/otel`。官方区域 HTTPS 根地址也会自动补齐 Langfuse 路径。切换本地 Phoenix 时改为 `http://127.0.0.1:6006`，原有 Langfuse 配置可保留。基础地址会自动补齐 `/v1/traces`，也可传入已有此后缀的完整地址。仅官方区域 HTTPS 地址和本机回环地址的 `/api/public/otel` 路径会使用 Langfuse 请求头。离线宿主默认关闭追踪导出。
 

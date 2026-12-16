@@ -13,7 +13,7 @@ import {openNodeSqliteStorage} from '@earendil-works/pi-durable/storage/sqlite/n
 import {currentTimeMs, instant} from '../core/calendar-time.ts';
 import type {DurableRuntimeAdapter} from '../core/ports.ts';
 import type {HostOptions} from '../core/env.ts';
-import {configureModels, type ConfiguredModels} from '../adapters/models.ts';
+import {configureModels, type ConfiguredModels, type ModelOptions} from '../adapters/models.ts';
 import {openControlPlaneStore, type ControlPlaneStore} from '../adapters/sqlite-store.ts';
 import {createTelemetry, type TelemetryRuntime} from '../adapters/telemetry.ts';
 import {createFoundationExtension} from '../control-plane/foundation-agent.ts';
@@ -65,6 +65,7 @@ export class CloudflareDoRuntimeAdapter implements DurableRuntimeAdapter {
 }
 
 export interface ChronoMindHost {
+  readonly now: () => number;
   readonly dataDir: string;
   readonly mode: HostOptions['mode'];
   readonly harness: Harness;
@@ -78,6 +79,7 @@ export interface ChronoMindHost {
 }
 
 export interface StartHostDeps {
+  readonly modelOptions?: ModelOptions;
   readonly runtimeAdapter?: DurableRuntimeAdapter;
   readonly env?: Record<string, string | undefined>;
   readonly telemetryMode?: 'auto' | 'memory' | 'noop';
@@ -168,7 +170,7 @@ export async function startChronoMindHost(
     const tracer = telemetry.mode === 'noop' ? undefined : telemetry.tracer;
     const configuredModels = configureModels(offline, () => {
       counts.model++;
-    }, env, tracer);
+    }, env, tracer, deps.modelOptions);
 
     const extension = createFoundationExtension(
       () => {
@@ -200,6 +202,7 @@ export async function startChronoMindHost(
     if (!storedMode) store.setMeta('mode', options.mode);
     let closing: Promise<void> | undefined;
     return {
+      now,
       dataDir,
       mode: options.mode,
       harness,
