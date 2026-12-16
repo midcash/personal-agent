@@ -64,6 +64,10 @@ test('SDK speaks to a local provider, guards calendar identity, paginates, maps 
       ok({calendar_id: 'test', type: 'shared', role: 'writer'});
     } else if (path.endsWith('/calendars/test/events')) {
       if (req.method === 'POST') {
+        if (body.summary === 'denied') {
+          res.writeHead(400).end(JSON.stringify({code: 99991672, msg: 'no permission'}));
+          return;
+        }
         const event = {...body, event_id: 'e'};
         events.push(event);
         ok({event});
@@ -108,6 +112,9 @@ test('SDK speaks to a local provider, guards calendar identity, paginates, maps 
   expect(content.elements[1].actions[0].value).toEqual({taskId: '123456789abc', actionType: 'confirm', stateVersion: 2});
   expect(requests.filter(r => r.method === 'POST' && r.path.includes('/calendars/')).map(r => r.path))
     .toEqual(['/calendar/v4/calendars/test/events']);
+  expect(await calendar.createStudyEvent({start, end, title: 'denied', idempotencyKey: 'denied-key'}))
+    .toEqual({rejected: true});
+  expect(events).toHaveLength(1);
 });
 
 test('only direct owner messages and bound card actions enter the queue, ACK contains no business success', () => {

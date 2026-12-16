@@ -18,7 +18,7 @@ Node.js / TypeScript，基于 `@earendil-works/pi-durable` 和 `@earendil-works/
 | --- | --- | --- |
 | L0 基础与协议 | [calendar-time](src/core/calendar-time.ts)、[env](src/core/env.ts) | 固定 UTC+8 的时间解析、区间校验、环境变量与 CLI 参数校验。 |
 | L0 | [documents](src/core/documents.ts)、[schemas](src/core/schemas.ts)、[ports](src/core/ports.ts) | 会话与定时事件、结构化输入、偏好和外部接口契约。 |
-| L0 | [planning](src/core/planning.ts) | 限制模型意向、核对日期与约束来源、解析截止时间、根据忙闲和偏好排期及复核。 |
+| L0 | [planning](src/core/planning.ts)、[planning-preferences](src/core/planning-preferences.ts) | 限制模型意向，按用户表达日期的轮次解析期限，核对禁排时段、时长和恢复默认值的范围。基于日历和生效偏好排期及复核。 |
 | L1 适配器 | [sqlite-store](src/adapters/sqlite-store.ts)、[resilience](src/adapters/resilience.ts) | 控制面存储、幂等、补偿队列，以及限流、退避和熔断。 |
 | L1 | [models](src/adapters/models.ts)、[telemetry](src/adapters/telemetry.ts) | 离线模型与 DeepSeek 快、强两档、OpenTelemetry 调用记录和可选导出。 |
 | L1 | [feishu](src/adapters/feishu.ts) | 飞书 SDK 长连接、私聊、卡片、主日历忙闲、专属共享日历读取和创建。 |
@@ -44,7 +44,8 @@ Node.js / TypeScript，基于 `@earendil-works/pi-durable` 和 `@earendil-works/
 
 - 默认数据目录为 `.chronomind/<mode>`，同一目录不能混用离线与真实模型模式。`host.lock.sqlite` 管理排他锁，`control-plane.sqlite` 保存控制面状态，默认会话数据在 `session.sqlite`。
 - 常驻模式独立使用 `.chronomind/feishu`，控制库绑定用户与专属日历组合。`planning_proposals` 按版本保存目标、顺序任务、适用偏好、时段和事件 ID。`planning_replay` 只写时间、约束、用量、版本、操作和结果等筛选过的字段。业务库和 Harness 会话含原始目标等私人数据，不能作为脱敏记录分享。
-- 提案编号绑定文本确认，卡片还要匹配版本。每项写入前保存独立业务键和未决状态，按事件 ID 或唯一描述标记回读并比对标题和时段。结果不明时停写，下一次收到用户消息时只核对未决项。不会自动重发创建请求或删除已写项。消息接收队列只在内存中，协议回执不能证明业务已完成。
+- 提案编号绑定文本确认，卡片还要匹配版本。截止已过时直接作废。仅首个时段已过时，按未过期的期限重新提案。每项写入前保存独立业务键和未决状态，按事件 ID 或唯一描述标记回读并比对标题和时段。
+- 明确的飞书权限拒绝记为 `rejected`。结果未知时停写并只核对未决项。[人工结案](README.md#飞书常驻模式)只解除当前提案对后续规划的阻塞，未核实的项仍保留 `pending`，不会自动重发创建请求或删除已写项。消息接收队列只在内存中，协议回执不能证明业务已完成。
 - 默认使用本地 SQLite 与 Harness 定时器。可注入 `runtimeAdapter` 提供 Storage 和 `onWake`，由平台管理唤醒并调用 `Harness.resume()`。控制库与宿主锁仍在本地。
 - 飞书事件去重默认保留最近 2000 个首次接收的 ID。幂等账本默认保留最近 2000 条成功记录，旧库的历史记录沿用原序号。提交或标记失败须带回本次领取的 `attemptId`。
 - **恢复缺口。** 中断后 `PENDING` 会阻止重复领取，现有查询无法取回遗失的 `attemptId`。内存模拟日历的事件和幂等缓存也不会跨进程保留。重建空模拟实例无法证明“外部写入成功但本地未提交”时的恢复行为。

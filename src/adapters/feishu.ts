@@ -94,11 +94,18 @@ export async function openPlanningCalendar(client: Client, owner: string, calend
     },
     async createStudyEvent(input) {
       const time = (iso: string) => ({timestamp: seconds(iso), timezone: 'Asia/Shanghai'});
-      const {event} = dataOf(await calendarEvent.create({
+      const response = await calendarEvent.create({
         path, params: {idempotency_key: input.idempotencyKey},
         data: {summary: input.title, description: input.description, need_notification: false,
           start_time: time(input.start), end_time: time(input.end), vchat: {vc_type: 'no_meeting'}},
-      }));
+      }).catch((error: unknown) => {
+        // Only the explicit missing-scope response proves that this POST was denied.
+        const response = (error as {response?: {status?: number; data?: {code?: number}}})?.response;
+        if (response?.status === 400 && response.data?.code === 99991672) return {code: 99991672};
+        throw error;
+      });
+      if (response.code === 99991672) return {rejected: true};
+      const {event} = dataOf(response);
       if (!event?.event_id) throw new Error('Missing creation receipt');
       return {id: event.event_id};
     },

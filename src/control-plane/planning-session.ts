@@ -1,8 +1,8 @@
 import {createHash, randomUUID} from 'node:crypto';
 import {ZodError} from 'zod';
 import type {Harness, ModelRef} from '@earendil-works/pi-durable';
-import {nowInDefaultZone} from '../core/calendar-time.ts';
-import {needsClarification, planPreferences, resolveDeadline, schedule, type Goal, type Plan, type Replay} from '../core/planning.ts';
+import {instant, nowInDefaultZone} from '../core/calendar-time.ts';
+import {planPreferences, reviewGoal, revisedDeadline, schedule, type Goal, type Plan, type Replay} from '../core/planning.ts';
 import type {FeishuCardMessage, FeishuInboundEvent, FeishuMessagingPort, PlanningCalendar} from '../core/ports.ts';
 import type {ControlPlaneStore} from '../adapters/sqlite-store.ts';
 import {decompose} from './goal-agent.ts';
@@ -17,6 +17,8 @@ interface Dependencies {
   messaging: Pick<FeishuMessagingPort, 'sendText' | 'sendCard'>;
   owner: string;
 }
+
+const expiredReply = '提案已过期，未写入日历。请重新提供目标和未来的截止日期与时间。';
 
 function proposal(plan: Plan, reason: string): FeishuCardMessage {
   const {id, version, preferences: p} = plan;
@@ -37,9 +39,15 @@ function proposal(plan: Plan, reason: string): FeishuCardMessage {
 }
 
 function report(plan: Plan) {
-  const statuses = {verified: '已回读', pending: '结果未决', waiting: '未执行'};
+  const statuses = {verified: '已回读', pending: '结果未决', waiting: '未执行', rejected: '飞书已拒绝'};
   const details = plan.slots.map(s => s.title + '（' + statuses[s.status] + '）').join('、');
   if (plan.status === 'done') return '已写入专属子日历并逐项核对。' + details;
+  if (plan.status === 'closed') return '已按你的核对结果结案，可以提交新目标。' + details + '。未决项未计为成功，不会补写或删除。';
+  if (plan.status === 'unresolved') {
+    return '已停止写入。' + details + '。请查看专属子日历，核实后回复「已核对 ' + plan.id +
+      '」结束本次处理。未核实前可回复「查看排期」重新核对，不会自动补写或删除。';
+  }
+  if (plan.status === 'failed') return '本次没有创建日程。' + details + '。请检查日历权限和连接后重新规划。';
   return '已停止写入，请核对专属子日历。' + details + '。不会自动补写或删除。';
 }
 
@@ -55,6 +63,7 @@ export function createPlanningSession(deps: Dependencies) {
   const ctx = {store, calendar, now, log};
 
   async function offer(goal: Goal, deadline: string, reason = ''): Promise<string | FeishuCardMessage> {
+    if (instant(deadline) <= now()) return expiredReply;
     const version = (store.latestPlan()?.version ?? 0) + 1;
     const base = store.getHardPreferences();
     const preferences = planPreferences(base, goal);
@@ -76,13 +85,28 @@ export function createPlanningSession(deps: Dependencies) {
 
   async function decide(event: FeishuInboundEvent): Promise<string | FeishuCardMessage> {
     const current = store.latestPlan();
+    const text = event.text?.trim() ?? '';
+    const closeId = /^已核对\s+([a-f0-9]{12})$/.exec(text)?.[1];
     if (current?.status === 'writing' || current?.status === 'unresolved') {
-      await reconcile(ctx, current);
+      const requested = current.status === 'unresolved' && closeId === current.id;
+      const result = await reconcile(ctx, current);
+      if (requested && result === 'unresolved') {
+        // Only release this proposal. Keep each unknown outcome intact for audit.
+        current.status = 'closed';
+        store.savePlan(current);
+        log({operation: 'stop', version: current.version, outcome: 'closed', slots: outcomes(current)});
+      }
       return report(current);
     }
-    const text = event.text?.trim() ?? '';
+    if (text.startsWith('已核对')) return '没有匹配该编号的未决提案，当前安排未变。';
     if (text === '查看排期') {
       if (!current) return '当前没有待确认提案。';
+      if (current.status === 'offered' && instant(current.deadline) <= now()) {
+        current.status = 'invalid';
+        store.savePlan(current);
+        log({operation: 'stop', version: current.version, outcome: 'expired'});
+        return expiredReply;
+      }
       if (current.status === 'offered') return proposal(current, '');
       return current.status === 'invalid' ? '当前没有待确认提案。' : report(current);
     }
@@ -99,14 +123,16 @@ export function createPlanningSession(deps: Dependencies) {
       if (action.actionType === 'confirm') {
         log({operation: 'confirm', version: current.version});
         const result = await writeApproved(ctx, current);
-        if (result === 'conflict') {
+        if (result === 'conflict' || result === 'expired') {
           const updated = store.getHardPreferences();
           const constraints = {...current.goal.constraints};
           for (const field of Object.keys(constraints) as (keyof typeof constraints)[]) {
             if (JSON.stringify(current.base[field]) !== JSON.stringify(updated[field])) delete constraints[field];
           }
           const goal = {...current.goal, constraints};
-          return offer(goal, current.deadline, '原提案已因时间、日历或作息变化失效，请重新确认。');
+          return offer(goal, current.deadline, result === 'expired'
+            ? '原定开始时间已过，原提案失效，请确认新的时段。'
+            : '原提案已因时间、日历或作息变化失效，请重新确认。');
         }
         return report(current);
       }
@@ -114,7 +140,7 @@ export function createPlanningSession(deps: Dependencies) {
     if (!action && /^(好|好的|可以|同意|确认|确定|是|OK|行)[!！。]?$/i.test(text)) {
       return '请使用原提案按钮或回复「确认 提案编号」。未写入日历。';
     }
-    const draft: {messages?: {user: string; question: string}[]; previous?: Goal; deadline?: string} =
+    const draft: {messages?: {user: string; question: string; at?: number}[]; previous?: Goal; deadline?: string} =
       JSON.parse(store.getMeta('planning_clarification') || '{}');
     const previous = current?.status === 'offered' ? current.goal : draft.previous;
     const priorDeadline = current?.status === 'offered' ? current.deadline : draft.deadline;
@@ -129,31 +155,32 @@ export function createPlanningSession(deps: Dependencies) {
     }
     if (!text || text.length > 2000) return '请用简短文字说明目标、截止时间和作息。';
     const clarification = draft.messages ?? [];
+    const turn = {user: text, at: now()};
     const started = performance.now();
+    const base = store.getHardPreferences();
     const intent = await decompose(deps.harness, deps.fastModel, {
-      previous, clarification, text, preferences: store.getHardPreferences(), soft: store.getSoftStyleMemory().notes,
+      previous, clarification, text, preferences: previous ? planPreferences(base, previous) : base,
+      defaults: base, soft: store.getSoftStyleMemory().notes,
     }, usage => log({operation: 'model', usage, elapsedMs: performance.now() - started}));
     function clarify(question: string) {
       store.setMeta('planning_clarification', JSON.stringify({
-        messages: [...clarification, {user: text, question}].slice(-3), previous, deadline: priorDeadline,
+        messages: [...clarification, {...turn, question}].slice(-3), previous, deadline: priorDeadline,
       }));
       log({operation: 'clarify'});
       return '请补充信息。' + question;
     }
     if (intent.kind === 'ask') return clarify(intent.question);
     const source = [...clarification.map(turn => turn.user), text].join('\n');
-    const question = needsClarification(intent, source, store.getHardPreferences(), previous);
-    if (question) return clarify(question);
-    intent.constraints = {...previous?.constraints, ...intent.constraints};
-    const unchanged = previous && previous.day === intent.day && previous.time === intent.time;
+    const reviewed = reviewGoal(intent, source, base, previous);
+    if (typeof reviewed === 'string') return clarify(reviewed);
     let deadline: string;
     try {
-      deadline = unchanged && priorDeadline ? priorDeadline : resolveDeadline(intent, now());
+      deadline = revisedDeadline(reviewed, now(), [...clarification, turn], priorDeadline);
     } catch {
       return clarify('请提供未来的有效截止日期和时刻。');
     }
     store.setMeta('planning_clarification', '');
-    return offer(intent, deadline);
+    return offer(reviewed, deadline);
   }
 
   async function processEvent(event: FeishuInboundEvent) {

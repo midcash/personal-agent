@@ -26,7 +26,8 @@ export interface PlanningCalendar {
   readonly studyCalendarId: string;
   listPrimaryBusy(window: CalendarTimeWindow): Promise<BusyInterval[]>;
   listStudyEvents(window: CalendarTimeWindow): Promise<CalendarEvent[]>;
-  createStudyEvent(input: CreateStudyEventInput): Promise<{id: string}>;
+  /** Rejection must be explicit. A transport failure leaves the outcome unknown. */
+  createStudyEvent(input: CreateStudyEventInput): Promise<{id: string} | {rejected: true}>;
 }
 
 export type BusyInterval = Pick<CalendarEvent, 'start' | 'end'>;

@@ -50,7 +50,9 @@ async function verify(ctx: WriteContext, plan: Plan, slot: Slot) {
 }
 
 function stop(ctx: WriteContext, plan: Plan) {
-  plan.status = plan.slots.some(s => s.status === 'pending') ? 'unresolved' : 'partial';
+  if (plan.slots.some(s => s.status === 'pending')) plan.status = 'unresolved';
+  else if (plan.slots.some(s => s.status === 'verified')) plan.status = 'partial';
+  else plan.status = 'failed';
   ctx.store.savePlan(plan);
   ctx.log({operation: 'stop', version: plan.version, outcome: plan.status, slots: outcomes(plan)});
   return plan.status;
@@ -79,10 +81,19 @@ export async function reconcile(ctx: WriteContext, plan: Plan) {
 }
 
 export async function writeApproved(ctx: WriteContext, plan: Plan) {
+  // Decline a stale schedule before entering the write phase, even if the calendar is offline.
+  const now = ctx.now();
+  if (instant(plan.deadline) <= now || instant(plan.slots[0].start) < now) {
+    plan.status = 'invalid';
+    ctx.store.savePlan(plan);
+    ctx.log({operation: 'stop', version: plan.version, outcome: 'expired'});
+    return 'expired';
+  }
   plan.status = 'writing';
   ctx.store.savePlan(plan);
   for (const [item, slot] of plan.slots.entries()) {
     try {
+      if (item > 0 && instant(slot.start) < ctx.now()) return stop(ctx, plan);
       const fresh = await snapshot(ctx, plan.deadline, plan.version);
       const prefs = ctx.store.getHardPreferences();
       const previous = plan.slots.filter(s => s.status === 'verified');
@@ -103,13 +114,16 @@ export async function writeApproved(ctx: WriteContext, plan: Plan) {
           title: slot.title, start: slot.start, end: slot.end, timeZone: plan.preferences.timeZone,
           description: marker(slot), idempotencyKey: slot.key,
         });
-        slot.eventId = result.id;
-        ctx.store.savePlan(plan);
+        if ('rejected' in result) slot.status = 'rejected';
+        else slot.eventId = result.id;
       } catch {
         // The remote calendar may already contain this event.
       }
-      ctx.log({operation: 'create', version: plan.version, item, outcome: slot.eventId ? 'receipt' : 'unknown',
+      ctx.store.savePlan(plan);
+      const outcome = slot.status === 'rejected' ? 'rejected' : slot.eventId ? 'receipt' : 'unknown';
+      ctx.log({operation: 'create', version: plan.version, item, outcome,
         elapsedMs: performance.now() - started});
+      if (slot.status === 'rejected') return stop(ctx, plan);
       if (!await verify(ctx, plan, slot)) return stop(ctx, plan);
     } catch {
       return stop(ctx, plan);

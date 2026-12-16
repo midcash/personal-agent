@@ -1,6 +1,8 @@
 import {test, expect} from 'vitest';
+import fc from 'fast-check';
+import {pbtParams} from './pbt-config.ts';
 import {DEFAULT_HARD_PREFERENCES as base} from '../src/core/schemas.ts';
-import {IntentSchema, resolveDeadline, schedule, stillFits, type Goal, type Plan} from '../src/core/planning.ts';
+import {IntentSchema, needsClarification, resolveDeadline, schedule, stillFits, type Goal, type Plan} from '../src/core/planning.ts';
 
 const now = Date.parse('2026-12-31T08:00:00+08:00');
 const goal: Goal = {
@@ -13,6 +15,37 @@ const goal: Goal = {
 };
 const deadline = resolveDeadline(goal, now);
 const empty = {busy: [], study: []};
+
+test('PREF-01 fractional hours must agree with the exact number of minutes', () => {
+  fc.assert(fc.property(fc.integer({min: 5, max: 80}), tenths => {
+    const source = '下周一 18:00 截止，每日上限 ' + (tenths / 10).toFixed(1) + ' 小时';
+    const check = (dailyCapMinutes: number) =>
+      needsClarification({...goal, constraints: {dailyCapMinutes}}, source, base);
+    expect(check(tenths * 6)).toBeUndefined();
+    expect(check(tenths * 6 + 1)).toBeTruthy();
+  }), pbtParams());
+});
+
+test('PREF-01 ambiguous durations and contradictory one-sided windows need clarification', () => {
+  const check = (source: string, constraints: Goal['constraints']) =>
+    needsClarification({...goal, constraints}, '下周一 18:00 截止，' + source, base);
+  expect(check('每日上限 1.01 小时', {dailyCapMinutes: 60})).toBeTruthy();
+  expect(check('每天最多 1.5 小时，缓冲 0.25 小时', {dailyCapMinutes: 90, bufferMinutes: 15})).toBeUndefined();
+  expect(check('21 点后不排', {quietHours: {start: '21:00', end: '07:00'}})).toBeTruthy();
+  expect(check('晚上 9 点以后不要安排，上午 11 点前别排', {quietHours: {start: '21:00', end: '11:00'}})).toBeUndefined();
+});
+
+test('PREF-01 a later clear answer resolves an ambiguous quiet-hours turn', () => {
+  const candidate = {...goal, constraints: {quietHours: {start: '21:00', end: '11:00'}}};
+  expect(needsClarification(candidate, '下周一 18:00 截止，晚上勿扰\n21:00 到 11:00 勿扰', base)).toBeUndefined();
+  expect(needsClarification(goal, '下周一 18:00 截止，不要在晚上9点后安排任务', base)).toBeTruthy();
+  expect(needsClarification(candidate, '下周一 18:00 截止，晚上9点后不排且上午11点前别排', base)).toBeUndefined();
+});
+
+test('PREF-01 a ban must not be interpreted as evidence for the deadline clock', () => {
+  expect(needsClarification({...goal, time:'21:00', constraints:{quietHours:{start:'21:00',end:'08:30'}}},
+    '下周一前提交，晚上9点后不排任务', base)).toBeTruthy();
+});
 
 test('GOAL-01 dates are server-resolved and the model cannot request a write', () => {
   expect(deadline).toEqual('2027-01-04T18:00:00+08:00');
