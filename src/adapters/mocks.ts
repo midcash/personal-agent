@@ -60,6 +60,10 @@ export class MockFeishuCalendarAdapter implements FeishuCalendarPort {
     return listEventsInWindow(this.primaryEvents.values(), window);
   }
 
+  async listPrimaryBusy(window: CalendarTimeWindow) {
+    return (await this.listPrimaryEvents(window)).map(({start, end}) => ({start, end}));
+  }
+
   async listStudyEvents(window: CalendarTimeWindow): Promise<CalendarEvent[]> {
     return listEventsInWindow(this.studyEvents.values(), window);
   }

@@ -1,4 +1,5 @@
 import {DatabaseSync} from 'node:sqlite';
+import type {Plan, Replay} from '../core/planning.ts';
 import {currentTimeMs, nowInDefaultZone} from '../core/calendar-time.ts';
 import {
   DEFAULT_HARD_PREFERENCES,
@@ -58,6 +59,16 @@ const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS schema_meta (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS planning_proposals (
+  version INTEGER PRIMARY KEY,
+  proposal_id TEXT NOT NULL UNIQUE,
+  state_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS planning_replay (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  entry_json TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS study_tasks (
@@ -141,6 +152,10 @@ CREATE TABLE IF NOT EXISTS preference_proposals (
 `;
 
 export interface ControlPlaneStore {
+  latestPlan(): Plan | undefined;
+  savePlan(plan: Plan): void;
+  appendReplay(entry: Replay): void;
+  readReplay(): Replay[];
   getMeta(key: string): string | undefined;
   setMeta(key: string, value: string): void;
 
@@ -524,6 +539,23 @@ export function openControlPlaneStore(
   }
 
   return {
+    latestPlan() {
+      const row = db.prepare('SELECT state_json FROM planning_proposals ORDER BY version DESC LIMIT 1').get();
+      return row ? JSON.parse(String(row.state_json)) as Plan : undefined;
+    },
+    savePlan(plan) {
+      const result = db.prepare(`INSERT INTO planning_proposals (version, proposal_id, state_json) VALUES (?, ?, ?)
+        ON CONFLICT(version) DO UPDATE SET state_json = excluded.state_json
+        WHERE proposal_id = excluded.proposal_id`).run(plan.version, plan.id, JSON.stringify(plan));
+      if (!result.changes) throw new Error('Stale proposal');
+    },
+    appendReplay(entry) {
+      db.prepare('INSERT INTO planning_replay (entry_json) VALUES (?)').run(JSON.stringify(entry));
+    },
+    readReplay() {
+      return db.prepare('SELECT entry_json FROM planning_replay ORDER BY seq').all()
+        .map(row => JSON.parse(String(row.entry_json)) as Replay);
+    },
     getMeta,
     setMeta,
     recordInboundEventOnce,

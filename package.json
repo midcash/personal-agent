@@ -11,8 +11,10 @@
     "test:watch": "vitest",
     "check": "node scripts/check.ts",
     "check:real": "node scripts/check-real.ts",
+    "check:planning-real": "node scripts/check-planning-real.ts",
     "start": "node src/runtime/server.ts",
-    "start:deepseek": "node src/runtime/server.ts --mode deepseek"
+    "start:deepseek": "node src/runtime/server.ts --mode deepseek",
+    "start:feishu": "node src/runtime/feishu-server.ts"
   },
   "engines": {
     "node": ">=22.19.0"
@@ -21,6 +23,7 @@
     "@earendil-works/chord": "1.4.0",
     "@earendil-works/pi-ai": "1.4.0",
     "@earendil-works/pi-durable": "1.4.0",
+    "@larksuiteoapi/node-sdk": "1.77.0",
     "@opentelemetry/api": "^1.10.0",
     "@opentelemetry/exporter-trace-otlp-http": "^0.302.0",
     "@opentelemetry/resources": "^3.1.2",

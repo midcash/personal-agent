@@ -14,11 +14,24 @@ export const ALLOWED_ENV_KEYS = new Set([
   'LANGFUSE_PROJECT_ID',
   'FEISHU_APP_ID',
   'FEISHU_APP_SECRET',
+  'FEISHU_OWNER_OPEN_ID',
+  'FEISHU_CALENDAR_ID',
   'FEISHU_STUDY_CALENDAR_ID',
   'NOTION_API_KEY',
   'NOTION_TO_LEARN_DB_ID',
   'NOTION_MASTERED_DB_ID',
 ]);
+
+export function feishuConfig(env: Record<string, string | undefined>) {
+  const calendarId = env.FEISHU_CALENDAR_ID || env.FEISHU_STUDY_CALENDAR_ID;
+  if (env.FEISHU_STUDY_CALENDAR_ID && calendarId !== env.FEISHU_STUDY_CALENDAR_ID) {
+    throw new Error('Conflicting Feishu calendars');
+  }
+  return z.object({
+    appId: z.string().trim().min(1), appSecret: z.string().trim().min(1),
+    owner: z.string().regex(/^ou_[\w-]+$/), calendarId: z.string().regex(/^[\w.@-]+$/),
+  }).parse({appId: env.FEISHU_APP_ID, appSecret: env.FEISHU_APP_SECRET, owner: env.FEISHU_OWNER_OPEN_ID, calendarId});
+}
 
 export const HostModeSchema = z.enum(['offline', 'deepseek'], {error: 'mode must be offline or deepseek'});
 export type HostMode = z.infer<typeof HostModeSchema>;

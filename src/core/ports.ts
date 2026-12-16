@@ -21,6 +21,17 @@ export interface CreateStudyEventInput {
   readonly idempotencyKey: string;
 }
 
+/** PR A cannot mutate existing events or select the calendar at call time. */
+export interface PlanningCalendar {
+  readonly studyCalendarId: string;
+  listPrimaryBusy(window: CalendarTimeWindow): Promise<BusyInterval[]>;
+  listStudyEvents(window: CalendarTimeWindow): Promise<CalendarEvent[]>;
+  /** Rejection must be explicit. A transport failure leaves the outcome unknown. */
+  createStudyEvent(input: CreateStudyEventInput): Promise<{id: string} | {rejected: true}>;
+}
+
+export type BusyInterval = Pick<CalendarEvent, 'start' | 'end'>;
+
 /**
  * Feishu Calendar contract enforcing strict privilege separation:
  * primary calendar is read-only; mutations are physically bound to the dedicated AI Study sub-calendar.
