@@ -61,7 +61,11 @@ export function createPlanningSession(deps: Dependencies) {
   function log(entry: Omit<Replay, 'at' | 'format'>) {
     const record = {...entry, at: nowInDefaultZone(now()), format: 1 as const};
     store.appendReplay(record);
-    deps.onReplay?.(record);
+    try {
+      deps.onReplay?.(record);
+    } catch {
+      // The replay is durable. An optional observer must not interrupt delivery.
+    }
   }
   const ctx = {store, calendar, now, log};
 

@@ -32,13 +32,26 @@ export class ConsoleError extends Error {
 }
 
 export async function openSession(model: ModelMode, settings: Settings, scenario?: z.infer<typeof Scenario>) {
-  const data = await mkdtemp(join(tmpdir(), 'cm-console-'));
+  const id = randomUUID();
+  const owner = 'console';
+  const simulator = consoleCalendar();
+  const messaging = new MockFeishuMessagingAdapter();
   const clock = {ms: scenario ? instant(initialTime) : Date.now()};
+  let replayCount = 0;
   // One active delivery per host. Explicit parentage also works across Harness callbacks.
   let current: {runId: string; entries: Replay[]; span: Span} | undefined;
-  let host: ChronoMindHost;
+  const data = await mkdtemp(join(tmpdir(), 'cm-console-'));
+  let started: ChronoMindHost | undefined;
+  let session: ReturnType<typeof createPlanningSession>;
+  async function release() {
+    try {
+      await started?.close();
+    } finally {
+      await rm(data, {recursive: true, force: true});
+    }
+  }
   try {
-    host = await startChronoMindHost({mode: model === 'mock' ? 'offline' : 'deepseek', port: 0, data}, {
+    started = await startChronoMindHost({mode: model === 'mock' ? 'offline' : 'deepseek', port: 0, data}, {
       env: settings.env, now: () => clock.ms,
       telemetryMode: settings.exportTraces && model !== 'mock' ? 'auto' : 'memory',
       modelOptions: {
@@ -46,24 +59,30 @@ export async function openSession(model: ModelMode, settings: Settings, scenario
         parentContext: () => current ? trace.setSpan(ROOT_CONTEXT, current.span) : undefined,
       },
     });
-  } catch {
-    await rm(data, {recursive: true, force: true});
-    throw new ConsoleError('无法启动模型，请核对本机模型配置。', 503);
+    const {fastModel, strongModel} = started;
+    session = createPlanningSession({
+      ...started, owner, calendar: simulator.port, messaging, onReplay,
+      get fastModel() { return model === 'pro' ? strongModel : fastModel; },
+    });
+  } catch (error) {
+    await release().catch(cleanup => settings.log({operation: 'session_cleanup_failed', error: String(cleanup)}));
+    const message = error instanceof Error ? error.message : String(error);
+    settings.log({operation: 'session_start_failed', error: message});
+    if (/^(Missing DEEPSEEK_API_KEY|DEEPSEEK_(FAST|STRONG)_MODEL=)/.test(message)) {
+      throw new ConsoleError('无法启动模型，请核对本机模型配置。', 503);
+    }
+    throw error;
   }
 
-  const id = randomUUID();
-  const owner = 'console';
+  const host = started;
   const {store} = host;
   const now = () => nowInDefaultZone(clock.ms);
-  const simulator = consoleCalendar();
   const calendar = simulator.actual;
   let lastEvent: {input: string | Decision; eventId: string} | undefined;
   let lastConfirmation: Decision | undefined;
-  const messaging = new MockFeishuMessagingAdapter();
   const messages: Exchange[] = [];
   // The SQLite replay is the source of truth. Retain only indexes and summary references.
   const runs = new Map<string, {summary: Exchange; offset: number; count: number; traceId: string}>();
-  let replayCount = 0;
   let updated = nowInDefaultZone();
   let closed = false;
   let queue = Promise.resolve();
@@ -77,19 +96,15 @@ export async function openSession(model: ModelMode, settings: Settings, scenario
     return task;
   }
 
-  const session = createPlanningSession({
-    ...host, owner, calendar: simulator.port, messaging,
-    get fastModel() { return model === 'pro' ? host.strongModel : host.fastModel; },
-    onReplay(entry) {
-      current?.entries.push(entry);
-      replayCount++;
-      current?.span.addEvent('planning.' + entry.operation, {
-        version: entry.version, item: entry.item, outcome: entry.outcome, elapsed_ms: entry.elapsedMs,
-      });
-      settings.log({sessionId: id, runId: current?.runId, operation: entry.operation,
-        version: entry.version, item: entry.item, outcome: entry.outcome, elapsedMs: entry.elapsedMs, usage: entry.usage});
-    },
-  });
+  function onReplay(entry: Replay) {
+    current?.entries.push(entry);
+    replayCount++;
+    current?.span.addEvent('planning.' + entry.operation, {
+      version: entry.version, item: entry.item, outcome: entry.outcome, elapsed_ms: entry.elapsedMs,
+    });
+    settings.log({sessionId: id, runId: current?.runId, operation: entry.operation,
+      version: entry.version, item: entry.item, outcome: entry.outcome, elapsedMs: entry.elapsedMs, usage: entry.usage});
+  }
 
   function summary(): Summary {
     const plan = store.latestPlan();
@@ -217,8 +232,7 @@ export async function openSession(model: ModelMode, settings: Settings, scenario
       closed = true;
       await queue;
       await session.idle();
-      await host.close();
-      await rm(data, {recursive: true, force: true});
+      await release();
     },
   };
 }

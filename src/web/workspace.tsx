@@ -1,4 +1,4 @@
-import {useEffect, useState, type ComponentType, type PointerEvent} from 'react';
+import {useState, type ComponentType, type PointerEvent} from 'react';
 import {CalendarDays, Columns2, Image, PanelRight, Plus, X, type LucideIcon} from 'lucide-react';
 import {Calendar, type PaneProps} from './calendar.tsx';
 import {Wallpaper} from './wallpaper.tsx';
@@ -14,7 +14,12 @@ export function Workspace({onResize, onHide, wide, ...props}: PaneProps & {
   const [active,activate] = useState(home.key);
   const [split,setSplit] = useState(false);
   const divided = wide && split && tabs.length>1;
-  useEffect(()=>{if (props.focus) activate(home.key)},[props.focus]);
+  // Reveal the calendar before its scroll effect runs, once per focus request.
+  const [lastFocus,setLastFocus] = useState(props.focus);
+  if (lastFocus !== props.focus) {
+    setLastFocus(props.focus);
+    if (props.focus) activate(home.key);
+  }
   function open(tab: View) {
     setTabs(old=>old.some(v=>v.key===tab.key)?old:[...old,tab]);
     activate(tab.key);

@@ -47,7 +47,7 @@ export function createConsole(settings: Settings) {
     if (err instanceof ZodError || (err instanceof Error && 'statusCode' in err && Number(err.statusCode) < 500)) {
       return res.code(400).send({error: '请求参数无效，请检查输入。'});
     }
-    settings.log({operation: 'request_failed', type: 'internal'});
+    settings.log({operation: 'request_failed', type: 'internal', error: err instanceof Error ? err.message : String(err)});
     return res.code(500).send({error: '处理失败，请查看本地终端。'});
   });
   app.addHook('onClose', async () => { await Promise.all([...sessions.values()].map(s => s.close())); });
