@@ -1,4 +1,5 @@
 import {randomUUID} from 'node:crypto';
+import {trace, ROOT_CONTEXT, SpanStatusCode, type Span} from '@opentelemetry/api';
 import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -19,6 +20,7 @@ export type Settings = {
   env: Record<string, string | undefined>;
   log: (record: Record<string, unknown>) => void;
   diagnostics?: boolean;
+  exportTraces?: boolean;
 };
 
 export class ConsoleError extends Error {
@@ -32,11 +34,17 @@ export class ConsoleError extends Error {
 export async function openSession(model: ModelMode, settings: Settings, scenario?: z.infer<typeof Scenario>) {
   const data = await mkdtemp(join(tmpdir(), 'cm-console-'));
   const clock = {ms: scenario ? instant(initialTime) : Date.now()};
+  // One active delivery per host. Explicit parentage also works across Harness callbacks.
+  let current: {runId: string; entries: Replay[]; span: Span} | undefined;
   let host: ChronoMindHost;
   try {
     host = await startChronoMindHost({mode: model === 'mock' ? 'offline' : 'deepseek', port: 0, data}, {
-      env: settings.env, now: () => clock.ms, telemetryMode: 'memory',
-      modelOptions: {offlineResponse: planningFixture, boundedPlanning: true},
+      env: settings.env, now: () => clock.ms,
+      telemetryMode: settings.exportTraces && model !== 'mock' ? 'auto' : 'memory',
+      modelOptions: {
+        offlineResponse: planningFixture, boundedPlanning: true,
+        parentContext: () => current ? trace.setSpan(ROOT_CONTEXT, current.span) : undefined,
+      },
     });
   } catch {
     await rm(data, {recursive: true, force: true});
@@ -53,8 +61,9 @@ export async function openSession(model: ModelMode, settings: Settings, scenario
   let lastConfirmation: Decision | undefined;
   const messaging = new MockFeishuMessagingAdapter();
   const messages: Exchange[] = [];
-  const runs = new Map<string, {summary: Exchange; entries: Replay[]}>();
-  let current: {runId: string; entries: Replay[]} | undefined;
+  // The SQLite replay is the source of truth. Retain only indexes and summary references.
+  const runs = new Map<string, {summary: Exchange; offset: number; count: number; traceId: string}>();
+  let replayCount = 0;
   let updated = nowInDefaultZone();
   let closed = false;
   let queue = Promise.resolve();
@@ -73,6 +82,10 @@ export async function openSession(model: ModelMode, settings: Settings, scenario
     get fastModel() { return model === 'pro' ? host.strongModel : host.fastModel; },
     onReplay(entry) {
       current?.entries.push(entry);
+      replayCount++;
+      current?.span.addEvent('planning.' + entry.operation, {
+        version: entry.version, item: entry.item, outcome: entry.outcome, elapsed_ms: entry.elapsedMs,
+      });
       settings.log({sessionId: id, runId: current?.runId, operation: entry.operation,
         version: entry.version, item: entry.item, outcome: entry.outcome, elapsedMs: entry.elapsedMs, usage: entry.usage});
     },
@@ -84,7 +97,7 @@ export async function openSession(model: ModelMode, settings: Settings, scenario
   }
 
   async function agenda(): Promise<Agenda> {
-    const window = {startIso: '1900-01-01T00:00:00Z', endIso: '2200-01-01T00:00:00Z'};
+    const window = {startIso: '1900-01-01T00:00:00+08:00', endIso: '2200-01-01T00:00:00+08:00'};
     const primary = await calendar.listPrimaryEvents(window);
     const study = await calendar.listStudyEvents(window);
     return {primary, study: study.map(({id, calendarId, title, start, end, timeZone}) =>
@@ -113,10 +126,15 @@ export async function openSession(model: ModelMode, settings: Settings, scenario
         }};
     const runId = randomUUID();
     const entries: Replay[] = [];
-    current = {runId, entries};
+    const span = host.telemetry.tracer.startSpan('console.' + event.kind, {
+      attributes: {'session.id':id, 'chronomind.run_id':runId, 'chronomind.model_mode':model},
+    });
+    const traceId = span.spanContext().traceId;
+    const offset = replayCount;
+    current = {runId, entries, span};
     const before = messaging.sent.length;
     const start = performance.now();
-    settings.log({sessionId: id, runId, operation: event.kind, model});
+    settings.log({sessionId: id, runId, traceId, operation: event.kind, model});
     try {
       await session.receive(event);
       const reply = messaging.sent[before];
@@ -137,18 +155,37 @@ export async function openSession(model: ModelMode, settings: Settings, scenario
           lastConfirmation = input;
         }
       }
-      runs.set(runId, {summary: result, entries});
+      runs.set(runId, {summary: result, traceId, offset, count: entries.length});
+      span.setAttributes({
+        'chronomind.proposal_id':plan?.id,'chronomind.version':plan?.version,
+        'chronomind.writes':result.writes,'chronomind.verified':result.verified,
+        'chronomind.outcome':result.outcome,'chronomind.state':plan?.status,
+      });
+      const failed = result.outcome==='error'||plan?.status==='failed'||plan?.status==='unresolved';
+      span.setStatus({code: failed ? SpanStatusCode.ERROR : SpanStatusCode.OK});
       updated = nowInDefaultZone();
-      settings.log({sessionId: id, runId, operation: 'complete', status: plan?.status, version: plan?.version,
+      settings.log({sessionId: id, runId, traceId, operation: 'complete', status: plan?.status, version: plan?.version,
         proposalId: plan?.id, writes: result.writes, verified: result.verified, elapsedMs: result.elapsedMs, outcome: result.outcome});
       return result;
+    } catch (error) {
+      span.setStatus({code:SpanStatusCode.ERROR});
+      throw error;
     } finally {
+      span.end();
+      host.telemetry.resetMemorySpans();
       current = undefined;
     }
   }
 
   return {
-    id, summary, snapshot, serial, deliver, agenda, runs, calendar, scenario, latest:store.latestPlan, arm:simulator.arm,
+    id, summary, snapshot, serial, deliver, agenda, calendar, scenario, latest:store.latestPlan, arm:simulator.arm,
+    runIds: () => [...runs.keys()],
+    diagnosticRun(runId: string) {
+      const result = runs.get(runId);
+      if (!result) throw new ConsoleError('执行记录不存在',404);
+      const {user:_user,text:_text,...safe} = result.summary;
+      return {sessionId:id,...safe,traceId:result.traceId,entries:store.readReplay(result.offset,result.count)};
+    },
     async replay(kind: 'repeat'|'old'|'duplicate') {
       if (kind==='repeat' && lastEvent) return deliver(lastEvent.input, lastEvent.eventId);
       if (kind==='duplicate' && lastConfirmation) return deliver(lastConfirmation, randomUUID());

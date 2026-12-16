@@ -108,7 +108,11 @@ export function Calendar({state,mutate,busy,focus}: PaneProps) {
     const token = ++ticket.current;
     try {
       const result = await request<string[]>('/days?anchor='+date+'&count='+count+'&offset='+offset);
-      if (token === ticket.current) {setWeek(result);setError('')}
+      if (token === ticket.current) {
+        if (offset) setAnchor(result[0]);
+        setWeek(result);
+        setError('');
+      }
     } catch {if (token===ticket.current) setError('无法加载日历')}
   }
   useEffect(()=>{void load(anchor)},[anchor,count]);
@@ -125,8 +129,7 @@ export function Calendar({state,mutate,busy,focus}: PaneProps) {
   },[unit,week,focus]);
   function move(offset: number) {
     select('');
-    void request<string[]>('/days?anchor='+anchor+'&count='+count+'&offset='+offset)
-      .then(days=>setAnchor(days[0])).catch(()=>setError('无法切换日期'));
+    void load(anchor,offset);
   }
   function add() {
     const example = items.find(e=>e.id===selected && e.color==='green') ??

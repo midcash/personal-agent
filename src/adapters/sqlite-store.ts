@@ -156,7 +156,7 @@ export interface ControlPlaneStore {
   listPlans(): Plan[];
   savePlan(plan: Plan): void;
   appendReplay(entry: Replay): void;
-  readReplay(): Replay[];
+  readReplay(offset?: number, count?: number): Replay[];
   getMeta(key: string): string | undefined;
   setMeta(key: string, value: string): void;
 
@@ -557,8 +557,8 @@ export function openControlPlaneStore(
     appendReplay(entry) {
       db.prepare('INSERT INTO planning_replay (entry_json) VALUES (?)').run(JSON.stringify(entry));
     },
-    readReplay() {
-      return db.prepare('SELECT entry_json FROM planning_replay ORDER BY seq').all()
+    readReplay(offset = 0, count = -1) {
+      return db.prepare('SELECT entry_json FROM planning_replay ORDER BY seq LIMIT ? OFFSET ?').all(count, offset)
         .map(row => JSON.parse(String(row.entry_json)) as Replay);
     },
     getMeta,

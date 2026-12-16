@@ -87,6 +87,9 @@ test('Scenario fixtures go through planning and diagnostics read real state and 
   expect((await diag('/state')).plans).toEqual(b.plans);
   expect((await diag('/calendar')).study).toHaveLength(0);
   const run = await diag('/runs/'+b.runId);
+  expect(run.traceId).toMatch(/^[0-9a-f]{32}$/);
+  expect(run.entries[0].operation).toBe('confirm');
+  expect(run.entries.at(-1).operation).toBe('offer');
   expect(run.entries.some((r:{outcome:string})=>r.outcome==='conflict')).toBe(true);
   expect(run.writes).toBe(0);
   expect(run.user).toBeUndefined();
@@ -94,6 +97,8 @@ test('Scenario fixtures go through planning and diagnostics read real state and 
   expect((await fault('old')).messages.at(-1)?.outcome).toBe('stale');
   const repeated = await fault('repeat');
   expect((await diag('/runs/'+repeated.runId)).outcome).toBe('duplicate');
+  expect((await diag('/runs/'+repeated.runId)).entries).toEqual([]);
+  expect(await diag('/runs/'+b.runId)).toEqual(run);
   await decide(b);
   expect((await fault('duplicate')).calendar.study).toHaveLength(4);
   const reset = await send('/'+a.id+'/reset');
@@ -101,6 +106,23 @@ test('Scenario fixtures go through planning and diagnostics read real state and 
   expect(reset.calendar.study).toHaveLength(0);
   expect(reset.plans[0].slots[0].conflict).toBe(true);
   expect((await diag('/state')).error).toBeTruthy();
+});
+
+test('Console rejects cross-mode reuse, concurrent confirmation is serialized, diagnostics do not echo raw inputs', async () => {
+  const {app,root,send,message,decide} = fixture(true);
+  const empty = await send();
+  const path = '/diagnostics/sessions/'+empty.id;
+  const state = await message(empty,'私有输入 后天 18:00 前准备演示');
+  const meta = (await app.inject({url:path+'/runs/'+state.runId})).body;
+  expect(meta).not.toContain('私有输入');
+  expect((await app.inject({url:path+'/calendar',method:'POST',payload:{}})).statusCode).toBe(404);
+  expect((await app.inject({url:root+'/'+empty.id+'/model',method:'PATCH',payload:{model:'pro'}})).statusCode).toBe(400);
+  await Promise.all([decide(state),decide(state)]);
+  const result = (await app.inject({url:path+'/calendar'})).json();
+  expect(result.study).toHaveLength(4);
+  const after = (await app.inject({url:path+'/state'})).json();
+  expect(after.plans[0].slots.map((t:{eventId:string})=>t.eventId))
+    .toEqual(result.study.map((e:{id:string})=>e.id));
 });
 
 test('Preferences and clock affect pending proposals at approval, no writes to expired proposals', async () => {

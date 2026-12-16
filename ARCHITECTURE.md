@@ -34,6 +34,9 @@ Node.js / TypeScript，基于 `@earendil-works/pi-durable` 和 `@earendil-works/
 
 ### Console 本地网页工作台
 
+- [API 客户端](src/web/api.ts) 读取同源快照，[设置页](src/web/preferences.tsx) 管理外观、偏好与测试控制。入口与诊断路径见 [README](README.md#本地网页工作台)。
+- 每次收件创建独立根 Span，以显式上下文关联模型 Span。规划回放的同一组受限字段用于日志和 Span 事件。按运行编号定位控制库回放区间，诊断接口不返回原始对话。默认不导出，外部 OTLP 只在真实模型模式显式启用。
+
 - L1 [console-calendar](src/adapters/console-calendar.ts) 包装模拟日历并注入单次故障。L3 [scenarios](src/runtime/console/scenarios.ts) 使用合成目标和固定时钟，通过规划会话生成提案。开发模式开启只读诊断，查询时分别读取控制库和实际模拟事件。
 
 - [Web](src/web/main.tsx) 由 Vite 构建，React 渲染会话、提案和偏好。[工作区](src/web/workspace.tsx) 管理可扩展标签，内置[日历](src/web/calendar.tsx)与[壁纸](src/web/wallpaper.tsx)。浏览器只通过同源 HTTP 获取业务数据，仅引用 L0 的 Console 类型。Fastify 从构建目录提供静态资源，不导入浏览器模块。

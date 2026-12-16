@@ -3,6 +3,7 @@ import {
   SpanKind,
   SpanStatusCode,
   type Attributes,
+  type Context,
   type Span,
   type Tracer,
 } from '@opentelemetry/api';
@@ -160,6 +161,7 @@ export function traceModelStream(
   tracer: Tracer | undefined,
   model: {provider: string; id: string},
   start: () => AssistantMessageEventStream,
+  parent?: Context,
 ): AssistantMessageEventStream {
   if (!tracer) return start();
   const span = tracer.startSpan(`chat ${model.id}`, {
@@ -170,7 +172,7 @@ export function traceModelStream(
       'gen_ai.system': model.provider,
       'gen_ai.request.model': model.id,
     },
-  });
+  }, parent);
   try {
     const stream = start();
     // result() observes completion without draining the consumer's event iterator.

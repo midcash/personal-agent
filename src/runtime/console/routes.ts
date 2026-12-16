@@ -124,6 +124,7 @@ export function createConsole(settings: Settings) {
       anchor: z.iso.date(), count: z.coerce.number().pipe(z.union([z.literal(3), z.literal(7)])),
       offset: z.coerce.number().int().min(-7).max(7),
     }).parse(req.query);
+    if (anchor < '1900' || anchor >= '2200') throw new ConsoleError('日期超出范围');
     const first = count === 7 ? (new Date(anchor).getUTCDay() + 6) % 7 : 0;
     return Array.from({length: count}, (_, i) => addDays(anchor, i + offset - first));
   });
@@ -165,18 +166,13 @@ export function createConsole(settings: Settings) {
       const s = get(req.params);
       return s.serial(async ()=>{
         const {id,model,now,status,plans,preferences,fault,scenario} = await s.snapshot();
-        return {id,model,now,status,plans,preferences,fault,scenario,runIds:[...s.runs.keys()]};
+        return {id,model,now,status,plans,preferences,fault,scenario,runIds:s.runIds()};
       });
     });
     app.get(base+'/runs/:runId', async req=>{
       const s = get(req.params);
       const {runId} = z.object({runId:z.string()}).parse(req.params);
-      return s.serial(()=>{
-        const result = s.runs.get(runId);
-        if (!result) throw new ConsoleError('执行记录不存在',404);
-        const {user:_user, text:_text, ...summary} = result.summary;
-        return {sessionId:s.id,...summary,entries:result.entries};
-      });
+      return s.serial(()=>s.diagnosticRun(runId));
     });
     app.get(base+'/calendar', async req=>{
       const s = get(req.params);

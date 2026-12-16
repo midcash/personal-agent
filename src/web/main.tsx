@@ -145,6 +145,8 @@ function App() {
   }
   const toggle = <button className="icon" aria-label="切换会话列表" onClick={()=>collapse(!collapsed)}><PanelLeft/></button>;
   const hint = busy?'正在处理…':plan?.status==='offered'?
+    state.now>=plan.deadline?'截止时间已过，确认时将复核':
+    state.now>plan.slots[0].start?'原时段已过，确认时将重新排期':
     plan.slots.some(t=>t.conflict)?'有时段冲突，确认时将重新检查':'有 1 份提案等待确认':
     plan && plan.status!=='invalid'?status[plan.status]+' · 模拟日历':
     state.model==='mock'?'Mock 使用预设任务，支持指定日期与时间':'真实模型 · 仅写入模拟日历';
@@ -185,14 +187,15 @@ function App() {
             {['后天 18:00 前完成 RAG 项目演示','明天 18:00 前学习向量检索，先整理术语表'].map(t=>
               <button key={t} onClick={()=>updateDraft(t)}>{t}<ChevronRight size={14}/></button>)}</div>}
           {state.scenario && <div className="fixture">Mock 示例 · {state.scenario}</div>}
-          {state.messages.map(m=>{
+          {state.messages.map((m,i)=>{
             const p = state.plans.find(x=>x.id===m.proposal);
+            const repeated = p && state.messages.slice(i+1).some(next=>next.proposal===p.id);
             return <div key={m.runId} data-run-id={m.runId}><div className="bubble">{m.user}</div>
               <div className="answer"><div className="row agent"><ClockFading size={21}/> ChronoMind</div>
                 <details className="trace"><summary><Sparkles size={14}/>{p?'排期提案 · '+p.slots.length+' 项任务':m.verified?'已核对 '+m.verified+' 项':'执行摘要'} · {m.elapsedMs} ms <ChevronRight size={13}/></summary>
                   <div className="trace-line">{m.model||'本地处理'} · 创建请求 {m.writes} 次 · 已核对 {m.verified} 项</div></details>
                 {m.text && <p>{m.text}</p>}
-                {p && <ProposalCard plan={p} busy={busy} mutate={mutate} focus={locate}/>}
+                {p && !repeated && <ProposalCard plan={p} busy={busy} mutate={mutate} focus={locate}/>}
               </div></div>;
           })}
         </div></div>

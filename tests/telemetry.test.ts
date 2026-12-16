@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {once} from 'node:events';
 import {createServer, type IncomingHttpHeaders} from 'node:http';
 import {createAssistantMessageEventStream, fauxAssistantMessage} from '@earendil-works/pi-ai';
-import {SpanStatusCode} from '@opentelemetry/api';
+import {ROOT_CONTEXT, SpanStatusCode, trace} from '@opentelemetry/api';
 import {describe, test} from 'vitest';
 import {
   DEFAULT_LANGFUSE_OTLP_ENDPOINT,
@@ -14,6 +14,22 @@ import {
 } from '../src/adapters/telemetry.ts';
 
 describe('OpenTelemetry GenAI & Langfuse/Phoenix adapter', () => {
+  test('Console model requests use the explicit run parent without installing a global provider', async () => {
+    const telemetry = createTelemetry({mode:'memory'});
+    try {
+      const run = telemetry.tracer.startSpan('console.text_message');
+      const stream = traceModelStream(telemetry.tracer, {provider:'faux',id:'test'},
+        createAssistantMessageEventStream, trace.setSpan(ROOT_CONTEXT,run));
+      stream.end(fauxAssistantMessage('private reply'));
+      await stream.result();
+      run.end();
+      const [child, parent] = telemetry.getFinishedSpans();
+      assert.equal(child.parentSpanContext?.spanId,parent.spanContext().spanId);
+      assert.equal(child.spanContext().traceId,parent.spanContext().traceId);
+      assert.doesNotMatch(JSON.stringify(child.attributes),/private reply/);
+    } finally {await telemetry.shutdown()}
+  });
+
   test('manual spans propagate the original error without recording private exception data', async () => {
     const telemetry = createTelemetry({mode: 'memory'});
     try {

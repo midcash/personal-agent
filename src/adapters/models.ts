@@ -7,7 +7,7 @@ import {
   type FauxResponseFactory,
 } from '@earendil-works/pi-ai/providers/faux';
 import type {JsonObject, ModelRef} from '@earendil-works/pi-durable';
-import type {Tracer} from '@opentelemetry/api';
+import type {Context, Tracer} from '@opentelemetry/api';
 import {traceModelStream} from './telemetry.ts';
 
 export interface ConfiguredModels {
@@ -20,6 +20,7 @@ export interface ConfiguredModels {
 }
 
 export interface ModelOptions {
+  parentContext?: () => Context | undefined;
   offlineResponse?: FauxResponseFactory;
   boundedPlanning?: boolean;
 }
@@ -84,7 +85,7 @@ export function configureModels(
       streamSimple: (...args) => {
         onModelCall();
         faux.appendResponses([options.offlineResponse ?? respondOffline]);
-        return traceModelStream(tracer, args[0], () => base.streamSimple(...args));
+        return traceModelStream(tracer, args[0], () => base.streamSimple(...args), options.parentContext?.());
       },
     });
     const ref: ModelRef = {provider: 'faux', modelId: 'faux-1'};
@@ -132,7 +133,7 @@ export function configureModels(
           signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
         };
       }
-      return traceModelStream(tracer, args[0], () => provider.streamSimple(...args));
+      return traceModelStream(tracer, args[0], () => provider.streamSimple(...args), options.parentContext?.());
     }) as typeof provider.streamSimple,
   });
 
