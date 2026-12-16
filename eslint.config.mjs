@@ -9,12 +9,15 @@ export default [
       'artifacts/**',
       'build/**',
       'dist/**',
+      'src/web/dist/**',
       'experiments/**',
+      'taste/**',
     ],
   },
   {
     files: [
       'src/**/*.ts',
+      'src/web/**/*.tsx',
       'scripts/**/*.ts',
       'tests/**/*.ts',
       'vitest.config.ts',
@@ -50,7 +53,7 @@ export default [
     },
   },
   {
-    files: ['src/web/**/*.ts'],
+    files: ['src/web/**/*.{ts,tsx}'],
     rules: {
       'no-restricted-imports': [
         'error',

@@ -42,6 +42,12 @@ export default {
       to: {path: '^src/web/'},
     },
     {
+      name: 'web-only-imports-contracts',
+      severity: 'error',
+      from: {path: '^src/web/'},
+      to: {path: '^src/(?!web/|core/console-contracts\\.ts$)'},
+    },
+    {
       name: 'web-no-node-builtins',
       severity: 'error',
       comment: 'Browser modules under src/web/ must not import Node built-in modules.',
@@ -64,7 +70,7 @@ export default {
       exportsFields: ['exports'],
       conditionNames: ['import', 'require', 'node', 'default', 'types'],
       mainFields: ['module', 'main', 'types', 'typings'],
-      extensions: ['.ts', '.mts', '.cts', '.js', '.mjs', '.cjs', '.json'],
+      extensions: ['.ts', '.tsx', '.mts', '.cts', '.js', '.mjs', '.cjs', '.json'],
     },
   },
 };

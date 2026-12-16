@@ -4,6 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "start:console": "node src/runtime/console-server.ts",
+    "dev:console": "npm run build:console && node src/runtime/console-server.ts --dev",
+    "build:console": "vite build src/web",
     "typecheck": "tsc -p tsconfig.json",
     "lint": "eslint .",
     "lint:deps": "depcruise --config .dependency-cruiser.mjs src",
@@ -23,6 +26,7 @@
     "@earendil-works/chord": "1.4.0",
     "@earendil-works/pi-ai": "1.4.0",
     "@earendil-works/pi-durable": "1.4.0",
+    "@fastify/static": "^8.3.0",
     "@larksuiteoapi/node-sdk": "1.77.0",
     "@opentelemetry/api": "^1.10.0",
     "@opentelemetry/exporter-trace-otlp-http": "^0.302.0",
@@ -31,17 +35,24 @@
     "bottleneck": "^2.19.5",
     "cockatiel": "^4.0.0",
     "defuddle": "0.19.13",
+    "fastify": "^5.12.10",
     "linkedom": "0.18.15",
+    "lucide-react": "^1.93.0",
     "luxon": "3.7.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "22.20.5",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
     "dependency-cruiser": "^18.9.0",
     "eslint": "^10.16.0",
     "fast-check": "^4.11.0",
     "typescript": "5.9.3",
     "typescript-eslint": "^8.74.0",
+    "vite": "^7.3.8",
     "vitest": "^5.1.2"
   }
 }

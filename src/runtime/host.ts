@@ -79,6 +79,7 @@ export interface ChronoMindHost {
 }
 
 export interface StartHostDeps {
+  readonly now?: () => number;
   readonly modelOptions?: ModelOptions;
   readonly runtimeAdapter?: DurableRuntimeAdapter;
   readonly env?: Record<string, string | undefined>;
@@ -115,7 +116,7 @@ export async function startChronoMindHost(
   const env = deps.env ?? process.env;
   const offline = options.mode === 'offline';
 
-  let now = currentTimeMs;
+  let now = deps.now ?? currentTimeMs;
   if (options.nowFile !== undefined) {
     const source = fs.existsSync(options.nowFile)
       ? fs.readFileSync(options.nowFile, 'utf8').trim()

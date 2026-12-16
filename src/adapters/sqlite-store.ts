@@ -153,9 +153,10 @@ CREATE TABLE IF NOT EXISTS preference_proposals (
 
 export interface ControlPlaneStore {
   latestPlan(): Plan | undefined;
+  listPlans(): Plan[];
   savePlan(plan: Plan): void;
   appendReplay(entry: Replay): void;
-  readReplay(): Replay[];
+  readReplay(offset?: number, count?: number): Replay[];
   getMeta(key: string): string | undefined;
   setMeta(key: string, value: string): void;
 
@@ -539,6 +540,10 @@ export function openControlPlaneStore(
   }
 
   return {
+    listPlans() {
+      return db.prepare('SELECT state_json FROM planning_proposals ORDER BY version').all()
+        .map(row => JSON.parse(String(row.state_json)) as Plan);
+    },
     latestPlan() {
       const row = db.prepare('SELECT state_json FROM planning_proposals ORDER BY version DESC LIMIT 1').get();
       return row ? JSON.parse(String(row.state_json)) as Plan : undefined;
@@ -552,8 +557,8 @@ export function openControlPlaneStore(
     appendReplay(entry) {
       db.prepare('INSERT INTO planning_replay (entry_json) VALUES (?)').run(JSON.stringify(entry));
     },
-    readReplay() {
-      return db.prepare('SELECT entry_json FROM planning_replay ORDER BY seq').all()
+    readReplay(offset = 0, count = -1) {
+      return db.prepare('SELECT entry_json FROM planning_replay ORDER BY seq LIMIT ? OFFSET ?').all(count, offset)
         .map(row => JSON.parse(String(row.entry_json)) as Replay);
     },
     getMeta,
