@@ -1,5 +1,5 @@
 import {useEffect, useState} from 'react';
-import {ArrowLeft, Check, Sun, SlidersHorizontal, Database, Wrench, Clock, ChevronDown, Type} from 'lucide-react';
+import {ArrowLeft, Check, Sun, SlidersHorizontal, Database, Wrench, Clock, ChevronDown, PanelLeft, CalendarDays} from 'lucide-react';
 import type {ModelMode,SessionState} from '../core/console-contracts.ts';
 import {short,hm,type Mutate} from './api.ts';
 
@@ -19,6 +19,8 @@ export function useAppearance() {
 }
 type Tools = {state:SessionState; mutate:Mutate; busy:boolean};
 type Props = Tools & {
+  fit:boolean; setFit:(fit:boolean)=>void;
+  collapsed:boolean; collapse:(value:boolean)=>void;
   theme:string; setTheme:(v:string)=>void; back:()=>void; real:boolean; reset:()=>void;
   defaultModel: ModelMode; setDefault:(model:ModelMode)=>void; scenario:(name:string)=>void;
 };
@@ -119,6 +121,7 @@ export function Preferences(props:Props) {
   const [tab,choose]=useState('外观');
   const pages = {'外观':Sun,'排期偏好':SlidersHorizontal,'模型与数据':Database,'开发者工具':Wrench};
   const [font,setFont]=useState(localStorage.getItem('font')||'14');
+  const [days,setDays]=useState(localStorage.getItem('calendarDays')||'0');
   return <section id="settings">
     <nav><button className="back" onClick={back}><ArrowLeft/>返回</button><h2>设置</h2>
       {Object.entries(pages).map(([label,Icon])=><button key={label} onClick={()=>choose(label)}
@@ -142,10 +145,20 @@ export function Preferences(props:Props) {
               {key==='auto'&&<span className="mini night half"><i/></span>}
               {theme===key&&<span className="checked"><Check size={13}/></span>}</span>{label}
           </button>)}</div>
-      <div className="setting-row"><Type/><div><b>对话字号</b></div><div className="seg">
+      <div className="setting-row"><SlidersHorizontal/><div><b>对话字号</b><small>调整消息正文的显示大小</small></div><div className="seg">
         {['14','16','18'].map((n,i)=><button className={font===n?'active':''} key={n} onClick={()=>{
           setFont(n);localStorage.setItem('font',n);document.documentElement.style.setProperty('--body-size',n+'px');
-        }}>{['标准','大','特大'][i]}</button>)}</div></div></>}
+        }}>{['标准','大','特大'][i]}</button>)}</div></div>
+      <h2 className="section">工作台</h2>
+      <div className="setting-row desktop"><PanelLeft/><div><b>会话侧栏</b><small>收起后保留新建与设置入口</small></div>
+        <div className="seg"><button className={!props.collapsed?'active':''} onClick={()=>props.collapse(false)}>展开</button>
+          <button className={props.collapsed?'active':''} onClick={()=>props.collapse(true)}>收起</button></div></div>
+      <div className="setting-row"><CalendarDays/><div><b>日历视图</b><small>自动模式根据右栏宽度调整</small></div>
+        <div className="seg">{['0','3','7'].map((value,i)=><button key={value} className={days===value?'active':''}
+          onClick={()=>{setDays(value);localStorage.setItem('calendarDays',value)}}>{['自动','三日','周'][i]}</button>)}</div></div>
+      <div className="setting-row desktop"><SlidersHorizontal/><div><b>界面大小</b><small>自适应会为较小的桌面窗口保留三栏空间。</small></div>
+        <div className="seg"><button className={props.fit?'active':''} onClick={()=>props.setFit(true)}>自适应</button>
+        <button className={!props.fit?'active':''} onClick={()=>props.setFit(false)}>原始大小</button></div></div></>}
     </article></div>
   </section>;
 }

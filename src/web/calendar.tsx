@@ -83,7 +83,7 @@ export function Calendar({state,mutate,busy,focus}: PaneProps) {
   const today = dateOf(state.now);
   const [anchor,setAnchor] = useState(today);
   const [week,setWeek] = useState<string[]>([]);
-  const [view,setView] = useState(0);
+  const [view,setView] = useState(()=>[3,7].find(v=>String(v)===localStorage.getItem('calendarDays')) ?? 0);
   const [selected,select] = useState('');
   const [meeting,setMeeting] = useState<{date:string;start:string;end:string}>();
   const [error,setError] = useState('');
@@ -99,7 +99,7 @@ export function Calendar({state,mutate,busy,focus}: PaneProps) {
       const {width,height} = entry.contentRect;
       if (!width) return;
       setAuto(width >= 515 ? 7 : 3);
-      setUnit(Math.max(58,Math.floor(height/10.5)));
+      setUnit(Math.max(52,Math.floor(height/10.5)));
     });
     observer.observe(hours.current!);
     return ()=>observer.disconnect();
@@ -159,7 +159,7 @@ export function Calendar({state,mutate,busy,focus}: PaneProps) {
           return <button key={e.id} onClick={()=>select(e.id)} title={info} aria-label={info}
             className={'event '+e.color+(selected===e.id?' selected':'')} style={{top:minutes(e.start)*unit/60+2,
               height:Math.max(16,height),width:'calc('+width+'% - 4px)',left:'calc('+column*width+'% + 2px)'}}>
-            <b>{e.title}</b>{height>=40 && <time>{hm(e.start)}</time>}
+            <b>{e.title}</b>{height>=35 && <time>{hm(e.start)}</time>}
           </button>;
         })}
         {today===d && <div className="now-line" style={{top:minutes(state.now)*unit/60}}/>}
