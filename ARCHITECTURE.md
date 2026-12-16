@@ -34,6 +34,8 @@ Node.js / TypeScript，基于 `@earendil-works/pi-durable` 和 `@earendil-works/
 
 ### Console 本地网页工作台
 
+- L1 [console-calendar](src/adapters/console-calendar.ts) 包装模拟日历并注入单次故障。L3 [scenarios](src/runtime/console/scenarios.ts) 使用合成目标和固定时钟，通过规划会话生成提案。开发模式开启只读诊断，查询时分别读取控制库和实际模拟事件。
+
 - [Web](src/web/main.tsx) 由 Vite 构建，React 渲染会话、提案和偏好。[工作区](src/web/workspace.tsx) 管理可扩展标签，内置[日历](src/web/calendar.tsx)与[壁纸](src/web/wallpaper.tsx)。浏览器只通过同源 HTTP 获取业务数据，仅引用 L0 的 Console 类型。Fastify 从构建目录提供静态资源，不导入浏览器模块。
 
 - L0 [console-contracts](src/core/console-contracts.ts) 定义浏览器和 HTTP 共用的数据类型。L1 [console-model](src/adapters/console-model.ts) 为离线规划提供固定任务，日期解析、偏好复核和排期仍由原业务处理。

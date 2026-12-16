@@ -289,4 +289,16 @@ button svg.lucide[width="24"],.model svg{width:16px;height:16px;stroke-width:1.6
 #calendar .event{padding-top:2px}
 #calendar .event b{line-height:16px}
 .session:disabled{opacity:.9}
+.fixture{text-align:center;color:var(--weak);font-size:12px;margin:0 0 15px}
+.clock-menu{position:relative}
+.dismiss{position:fixed;inset:0;z-index:6}
+.flyout{position:absolute;right:0;top:36px;padding:14px;background:var(--bg);box-shadow:var(--pop);border:1px solid var(--line);border-radius:14px;z-index:7;width:min(355px,92vw)}
+.time-edit{display:grid;gap:12px;margin:12px 0 4px}
+.time-edit input{border:1px solid var(--line);border-radius:8px;padding:6px 9px;font:inherit;max-width:100%}
+.time-edit button.outline{font-size:12px}
+.tools{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;margin-top:15px}
+.tools button{background:var(--soft);padding:14px;flex-direction:column;align-items:flex-start;border-radius:14px}
+.tools button:hover:not(:disabled){background:var(--bubble)}
+.tools small{font-family:ui-monospace,monospace}
+.setting-row>svg{background:var(--soft);width:36px;height:36px;padding:9px;border-radius:8px;color:var(--sub)}
 @media(max-width:709px){#tabs{display:flex!important}.mobile-tabs{flex:none}.mobile-tabs .tab{flex:1}}

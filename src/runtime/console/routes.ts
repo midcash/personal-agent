@@ -2,6 +2,8 @@ import Fastify from 'fastify';
 import {z, ZodError} from 'zod';
 import {addDays, DEFAULT_TIME_ZONE, instant, nowInDefaultZone, range} from '../../core/calendar-time.ts';
 import {randomUUID} from 'node:crypto';
+import {Scenario, loadScenario, insertConflict} from './scenarios.ts';
+import {TimeWindowSchema} from '../../core/schemas.ts';
 import {ConsoleError, openSession, type ConsoleSession, type Settings} from './sessions.ts';
 
 const prefix = '/api/console';
@@ -55,13 +57,59 @@ export function createConsole(settings: Settings) {
     return item;
   }
   app.get(prefix + '/models', async () => ({real}));
+  app.get(prefix + '/scenarios', async () => Scenario.options);
+  async function create(model: z.infer<typeof mode>, scenario?: z.infer<typeof Scenario>) {
+    if (model !== 'mock' && scenario) throw new ConsoleError('预设场景仅使用 Mock');
+    if (model !== 'mock' && !real) throw new ConsoleError('未配置 DeepSeek 密钥', 503);
+    const item = await openSession(model, settings, scenario);
+    try {
+      if (scenario) await loadScenario(item,scenario);
+      sessions.set(item.id, item);
+      return item;
+    } catch (error) {await item.close(); throw error}
+  }
   app.get(prefix + '/sessions', async () => [...sessions.values()].map(x => x.summary()).sort((a,b) => b.updated.localeCompare(a.updated)));
   app.post(prefix + '/sessions', async req => {
-    const {model} = z.strictObject({model: mode.default('mock')}).parse(req.body);
-    if (model !== 'mock' && !real) throw new ConsoleError('未配置 DeepSeek 密钥', 503);
-    const item = await openSession(model, settings);
-    sessions.set(item.id, item);
+    const {model,scenario} = z.strictObject({model: mode.default('mock'), scenario:Scenario.optional()}).parse(req.body);
+    const item = await create(model,scenario);
     return item.snapshot();
+  });
+  app.post(path+'/reset', async req => {
+    const s = get(req.params);
+    const fresh = await s.serial(async () => {
+      const item = await create(s.summary().model,s.scenario);
+      sessions.delete(s.id);
+      return item;
+    });
+    await s.close();
+    return fresh.snapshot();
+  });
+  app.patch(path+'/clock', async req => {
+    const s = get(req.params);
+    const {change} = z.strictObject({change:z.union([z.int().min(1).max(1440),z.string()])}).parse(req.body);
+    return s.serial(()=>{ s.setTime(change); return s.snapshot(); });
+  });
+  app.patch(path+'/preferences', async req => {
+    const s = get(req.params);
+    const {notes,...hard} = z.strictObject({
+      quietHours: TimeWindowSchema, dailyCapMinutes:z.int(), bufferMinutes:z.int(),
+      notes:z.array(z.string()),
+    }).parse(req.body);
+    return s.serial(()=>{ s.preferences(hard,notes); return s.snapshot(); });
+  });
+  app.post(path+'/faults', async req => {
+    const s = get(req.params);
+    const {kind} = z.strictObject({kind:z.enum(['repeat','duplicate','old','conflict','reject','lost','lost-read','none'])}).parse(req.body);
+    return s.serial(async ()=>{
+      if (kind==='repeat'||kind==='old'||kind==='duplicate') {
+        const run = await s.replay(kind);
+        return {...await s.snapshot(),runId:run.runId};
+      }
+      if (kind==='conflict') {
+        if (!insertConflict(s)) throw new ConsoleError('请先生成一份待确认提案');
+      } else s.arm(kind);
+      return s.snapshot();
+    });
   });
   app.get(path, async req => {
     const s = get(req.params);
@@ -111,5 +159,29 @@ export function createConsole(settings: Settings) {
       return {...await s.snapshot(), runId: run.runId};
     });
   });
+  if (settings.diagnostics) {
+    const base = '/diagnostics/sessions/:id';
+    app.get(base+'/state', async req=>{
+      const s = get(req.params);
+      return s.serial(async ()=>{
+        const {id,model,now,status,plans,preferences,fault,scenario} = await s.snapshot();
+        return {id,model,now,status,plans,preferences,fault,scenario,runIds:[...s.runs.keys()]};
+      });
+    });
+    app.get(base+'/runs/:runId', async req=>{
+      const s = get(req.params);
+      const {runId} = z.object({runId:z.string()}).parse(req.params);
+      return s.serial(()=>{
+        const result = s.runs.get(runId);
+        if (!result) throw new ConsoleError('执行记录不存在',404);
+        const {user:_user, text:_text, ...summary} = result.summary;
+        return {sessionId:s.id,...summary,entries:result.entries};
+      });
+    });
+    app.get(base+'/calendar', async req=>{
+      const s = get(req.params);
+      return s.serial(s.agenda);
+    });
+  }
   return app;
 }

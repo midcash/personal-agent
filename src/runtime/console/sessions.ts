@@ -2,7 +2,11 @@ import {randomUUID} from 'node:crypto';
 import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {MockFeishuCalendarAdapter, MockFeishuMessagingAdapter} from '../../adapters/mocks.ts';
+import {MockFeishuMessagingAdapter} from '../../adapters/mocks.ts';
+import {consoleCalendar} from '../../adapters/console-calendar.ts';
+import {initialTime, type Scenario} from './scenarios.ts';
+import type {z} from 'zod';
+import {HardPreferencesSchema, SoftStyleMemorySchema} from '../../core/schemas.ts';
 import {planningFixture} from '../../adapters/console-model.ts';
 import {instant, nowInDefaultZone} from '../../core/calendar-time.ts';
 import type {Agenda, Decision, Exchange, ModelMode, SessionState, Summary} from '../../core/console-contracts.ts';
@@ -25,9 +29,9 @@ export class ConsoleError extends Error {
   }
 }
 
-export async function openSession(model: ModelMode, settings: Settings) {
+export async function openSession(model: ModelMode, settings: Settings, scenario?: z.infer<typeof Scenario>) {
   const data = await mkdtemp(join(tmpdir(), 'cm-console-'));
-  const clock = {ms: Date.now()};
+  const clock = {ms: scenario ? instant(initialTime) : Date.now()};
   let host: ChronoMindHost;
   try {
     host = await startChronoMindHost({mode: model === 'mock' ? 'offline' : 'deepseek', port: 0, data}, {
@@ -43,7 +47,10 @@ export async function openSession(model: ModelMode, settings: Settings) {
   const owner = 'console';
   const {store} = host;
   const now = () => nowInDefaultZone(clock.ms);
-  const calendar = new MockFeishuCalendarAdapter();
+  const simulator = consoleCalendar();
+  const calendar = simulator.actual;
+  let lastEvent: {input: string | Decision; eventId: string} | undefined;
+  let lastConfirmation: Decision | undefined;
   const messaging = new MockFeishuMessagingAdapter();
   const messages: Exchange[] = [];
   const runs = new Map<string, {summary: Exchange; entries: Replay[]}>();
@@ -62,7 +69,7 @@ export async function openSession(model: ModelMode, settings: Settings) {
   }
 
   const session = createPlanningSession({
-    ...host, owner, calendar, messaging,
+    ...host, owner, calendar: simulator.port, messaging,
     get fastModel() { return model === 'pro' ? host.strongModel : host.fastModel; },
     onReplay(entry) {
       current?.entries.push(entry);
@@ -93,7 +100,7 @@ export async function openSession(model: ModelMode, settings: Settings) {
           instant(e.start) < instant(slot.end) && instant(e.end) > instant(slot.start)),
       })),
     }));
-    return {...summary(), now: now(), messages: [...messages], plans, calendar: events,
+    return {...summary(), now: now(), scenario, fault: simulator.fault, messages: [...messages], plans, calendar: events,
       preferences: store.getHardPreferences(), soft: store.getSoftStyleMemory().notes};
   }
 
@@ -123,7 +130,13 @@ export async function openSession(model: ModelMode, settings: Settings) {
         model: entries.find(r => r.usage)?.usage?.model,
         outcome: reply ? entries.at(-1)?.operation ?? 'reply' : 'duplicate',
       };
-      if (reply) messages.push(result);
+      if (reply) {
+        messages.push(result);
+        lastEvent = {input,eventId};
+        if (typeof input !== 'string' && input.action === 'confirm' && entries.some(e=>e.operation==='confirm')) {
+          lastConfirmation = input;
+        }
+      }
       runs.set(runId, {summary: result, entries});
       updated = nowInDefaultZone();
       settings.log({sessionId: id, runId, operation: 'complete', status: plan?.status, version: plan?.version,
@@ -135,7 +148,30 @@ export async function openSession(model: ModelMode, settings: Settings) {
   }
 
   return {
-    id, summary, snapshot, serial, deliver, agenda, runs, calendar,
+    id, summary, snapshot, serial, deliver, agenda, runs, calendar, scenario, latest:store.latestPlan, arm:simulator.arm,
+    async replay(kind: 'repeat'|'old'|'duplicate') {
+      if (kind==='repeat' && lastEvent) return deliver(lastEvent.input, lastEvent.eventId);
+      if (kind==='duplicate' && lastConfirmation) return deliver(lastConfirmation, randomUUID());
+      const old = store.listPlans().find(p=>p.status==='invalid');
+      if (kind==='old' && old) return deliver({proposalId:old.id, version:old.version, action:'confirm'},randomUUID());
+      throw new ConsoleError('当前会话还没有对应的历史操作');
+    },
+    setTime(change: number | string) {
+      let value: number;
+      try {
+        value = typeof change==='number' ? clock.ms + change*60_000 :
+          change==='expired' ? instant(store.latestPlan()?.deadline)+60_000 : instant(change);
+        const date = nowInDefaultZone(value);
+        if (date < '1900' || date >= '2200') throw new Error();
+      } catch {throw new ConsoleError('请检查模拟时间或先创建提案')}
+      clock.ms = value;
+    },
+    preferences(patch: object, notes: string[]) {
+      const hard = HardPreferencesSchema.parse({...store.getHardPreferences(),...patch});
+      const soft = SoftStyleMemorySchema.parse({notes,updatedAt:now()});
+      store.saveHardPreferences(hard);
+      store.saveSoftStyleMemory(soft);
+    },
     switchModel(next: ModelMode) {
       if ((next === 'mock') !== (model === 'mock')) throw new ConsoleError('切换离线与真实模型需要新建会话');
       model = next;

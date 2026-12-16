@@ -5,7 +5,7 @@ import type {ModelMode, Proposal, SessionState, Summary} from '../core/console-c
 import {hm, request, short, weekday, type Mutate} from './api.ts';
 import type {Focus} from './calendar.tsx';
 import {Workspace} from './workspace.tsx';
-import {Preferences, useAppearance} from './preferences.tsx';
+import {Preferences, ClockMenu, useAppearance} from './preferences.tsx';
 import './workbench.css';
 
 const status = {offered:'等待确认',invalid:'已失效',writing:'写入中',unresolved:'结果未决',
@@ -58,6 +58,7 @@ function App() {
   const [other,setOther] = useState(false);
   const [focus,setFocus] = useState<Focus|null>(null);
   const [theme,setTheme] = useAppearance();
+  const [defaultModel,setDefault] = useState<ModelMode>('mock');
   const log = useRef<HTMLDivElement>(null);
   const currentId = state?.id;
   const draft = currentId ? drafts[currentId] ?? '' : '';
@@ -84,9 +85,10 @@ function App() {
     } finally {locked.current=false;setBusy(false)}
   }
   const mutate: Mutate = (path,payload,method)=>transact(()=>request('/sessions/'+currentId+path,payload,method));
-  async function open(id?:string, model: ModelMode='mock') {
-    const result = await transact(()=>id?request('/sessions/'+id):request('/sessions',{model}));
+  async function open(id?:string, model: ModelMode=defaultModel, scenario?:string) {
+    const result = await transact(()=>id?request('/sessions/'+id):request('/sessions',{model,scenario}));
     if (result) {
+      setSettings(false);
       if (screen<=980) collapse(true);
       setOther(false);setFocus(null);
     }
@@ -96,7 +98,7 @@ function App() {
       const [items,config] = await Promise.all([request<Summary[]>('/sessions'),request<{real:boolean}>('/models')]);
       setReal(config.real);setList(items);
       const id = items.find(s=>s.id===sessionStorage.getItem('session'))?.id ?? items[0]?.id;
-      return id?request('/sessions/'+id):request('/sessions',{model:'mock'});
+      return id?request('/sessions/'+id):request('/sessions',{model:'mock',scenario:'CAL-01'});
     });
     const resize = ()=>{setScreen(innerWidth);if(innerWidth<=980)collapse(true)};
     addEventListener('resize',resize);
@@ -122,6 +124,13 @@ function App() {
   if (!state) return <div className="blank"><ClockFading size={34}/>{busy?'正在打开工作台…':'无法打开工作台'}
     {error && <p>{error}</p>}{!busy && <button onClick={()=>location.reload()}>重新加载</button>}</div>;
   function locate(t: Focus) {setFocus(t);setOther(true);hidePanel(false)}
+  async function reset() {
+    if (!confirm('重置当前模拟环境？当前会话新增的消息、偏好和日历将清除，其他会话不受影响。')) return;
+    const result = await mutate('/reset',{});
+    if (!result) return;
+    setList(old=>old.filter(x=>x.id!==state!.id));
+    setFocus(null);setOther(false);setSettings(false);
+  }
   function updateDraft(text:string) {setDrafts(old=>({...old,[state!.id]:text}))}
   async function send(text:string) {
     if(!text.trim()||busy)return;
@@ -141,7 +150,9 @@ function App() {
     state.model==='mock'?'Mock 使用预设任务，支持指定日期与时间':'真实模型 · 仅写入模拟日历';
   return <div id="app" className={collapsed?'narrow':''}>
     {error && <div id="toast" role="alert">{error}</div>}
-    {settings?<Preferences theme={theme} setTheme={setTheme} back={()=>setSettings(false)}/>:<>
+    {settings?<Preferences theme={theme} setTheme={setTheme} back={()=>setSettings(false)} state={state}
+      busy={busy} mutate={mutate} reset={reset} real={real} defaultModel={defaultModel} setDefault={setDefault}
+      scenario={name=>open(undefined,'mock',name)}/>:<>
     <div id="veil" onClick={()=>collapse(true)}/>
     <aside className="column" id="side">
       <header className="brand row"><ClockFading size={23}/><b className="wide-only">ChronoMind</b>
@@ -157,7 +168,7 @@ function App() {
       <footer className="row foot"><button onClick={()=>setSettings(true)} aria-label="设置"><Settings/><span className="wide-only">设置</span></button>
         <small className="wide-only">本地环境</small></footer>
     </aside>
-    <main id="work" className={(other?'other ':'')+(full?'focus-chat':'')}
+    <main id="work" data-session-id={state.id} className={(other?'other ':'')+(full?'focus-chat':'')}
       style={!mobile&&!full&&width?{gridTemplateColumns:'clamp(324px,'+width+'%,calc(100% - 314px)) minmax(0,1fr)'}:{}}>
       <div className="mobile-tabs">{toggle}
         <button className={'tab '+(!other?'active':'')} onClick={()=>setOther(false)}>对话</button>
@@ -165,7 +176,7 @@ function App() {
         <button aria-label="设置" className="icon" onClick={()=>setSettings(true)}><Settings/></button></div>
       <section className="column" id="chat" aria-label="对话">
         <header className="head"><h2 className="cut">{state.title}</h2>
-          <div className="push clock row"><Clock size={14}/><span className="clock-label">模拟时间</span>{short(state.now)} {hm(state.now)}</div>
+          <ClockMenu state={state} mutate={mutate} busy={busy}/>
           {full && <button className="icon" aria-label="展开工作区" onClick={()=>hidePanel(false)}><PanelRight/></button>}
         </header>
         <div className="scroll" id="dialogue" ref={log}><div className="inner" id="log">
@@ -173,6 +184,7 @@ function App() {
             <p>输入目标和截止时间，或从下面的示例开始。</p>
             {['后天 18:00 前完成 RAG 项目演示','明天 18:00 前学习向量检索，先整理术语表'].map(t=>
               <button key={t} onClick={()=>updateDraft(t)}>{t}<ChevronRight size={14}/></button>)}</div>}
+          {state.scenario && <div className="fixture">Mock 示例 · {state.scenario}</div>}
           {state.messages.map(m=>{
             const p = state.plans.find(x=>x.id===m.proposal);
             return <div key={m.runId} data-run-id={m.runId}><div className="bubble">{m.user}</div>

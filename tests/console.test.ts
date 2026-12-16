@@ -70,3 +70,69 @@ test('CAL-03: manual calendar event invalidates v1, no writes until v2 is confir
   const days = await app.inject({url:'/api/console/days?anchor=2026-12-31&count=7&offset=7'});
   expect(days.json()[0]).toBe('2027-01-04');
 });
+
+test('Scenario fixtures go through planning and diagnostics read real state and isolated events', async () => {
+  const {app, send, message, decide} = fixture(true);
+  const goal = await send('',{scenario:'GOAL-01'});
+  expect(goal.messages[0].outcome).toBe('clarify');
+  expect((await message(goal,'后天 18:00')).status).toBe('offered');
+  const pref = await send('',{scenario:'PREF-01'});
+  expect(pref.plans[0].slots[0].output).toContain('术语表');
+  expect(pref.plans[0].slots[0].start).toContain('T10:30');
+  expect(pref.plans[0].preferences.dailyCapMinutes).toBe(90);
+  const a = await send('',{scenario:'CAL-03'});
+  const b = await decide(a);
+  expect(b.plans.map(x=>x.status)).toEqual(['invalid','offered']);
+  const diag = async (path:string) => (await app.inject({url:'/diagnostics/sessions/'+a.id+path})).json();
+  expect((await diag('/state')).plans).toEqual(b.plans);
+  expect((await diag('/calendar')).study).toHaveLength(0);
+  const run = await diag('/runs/'+b.runId);
+  expect(run.entries.some((r:{outcome:string})=>r.outcome==='conflict')).toBe(true);
+  expect(run.writes).toBe(0);
+  expect(run.user).toBeUndefined();
+  const fault = (kind:string)=>send('/'+a.id+'/faults',{kind});
+  expect((await fault('old')).messages.at(-1)?.outcome).toBe('stale');
+  const repeated = await fault('repeat');
+  expect((await diag('/runs/'+repeated.runId)).outcome).toBe('duplicate');
+  await decide(b);
+  expect((await fault('duplicate')).calendar.study).toHaveLength(4);
+  const reset = await send('/'+a.id+'/reset');
+  expect(reset.id).not.toBe(a.id);
+  expect(reset.calendar.study).toHaveLength(0);
+  expect(reset.plans[0].slots[0].conflict).toBe(true);
+  expect((await diag('/state')).error).toBeTruthy();
+});
+
+test('Preferences and clock affect pending proposals at approval, no writes to expired proposals', async () => {
+  const {send,decide} = fixture();
+  const a = await send('',{scenario:'CAL-01'});
+  await send('/'+a.id+'/preferences',{quietHours:{start:'22:00',end:'10:30'},dailyCapMinutes:120,
+    bufferMinutes:10,notes:['自定义偏好']},'PATCH');
+  const next = await decide(a);
+  expect(next.plans).toHaveLength(2);
+  expect(next.soft).toEqual(['自定义偏好']);
+  expect(next.calendar.study).toHaveLength(0);
+  const moved = await send('/'+a.id+'/clock',{change:1440},'PATCH');
+  expect(moved.now).toContain('2026-12-16T09:20');
+  await send('/'+a.id+'/clock',{change:'expired'},'PATCH');
+  const expired = await decide(next);
+  expect(expired.status).toBe('invalid');
+  expect(expired.calendar.study).toHaveLength(0);
+});
+
+test.each(['reject','lost','lost-read'])('REC-02: one-shot fault %s affects the agent, never the underlying diagnostics', async kind=>{
+  const {send,decide,message,app} = fixture(true);
+  const a = await send('',{scenario:'CAL-01'});
+  await send('/'+a.id+'/faults',{kind});
+  const result = await decide(a);
+  expect(result.fault).toBe('none');
+  expect(result.status).toBe(kind==='lost'?'done':kind==='reject'?'failed':'unresolved');
+  const actual = (await app.inject({url:'/diagnostics/sessions/'+a.id+'/calendar'})).json();
+  expect(actual.study).toHaveLength(kind==='reject'?0:kind==='lost'?4:1);
+  if (kind==='lost-read') {
+    const checked = await message(a,'查看排期');
+    expect(checked.status).toBe('partial');
+    expect(checked.calendar.study).toEqual(actual.study);
+    expect(checked.messages.at(-1)?.writes).toBe(0);
+  }
+});
