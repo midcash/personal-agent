@@ -4,17 +4,11 @@ import {currentTimeMs, nowInDefaultZone} from '../core/calendar-time.ts';
 import {
   DEFAULT_HARD_PREFERENCES,
   HardPreferencesSchema,
-  MasteredItemSchema,
   PreferenceProposalSchema,
   SoftStyleMemorySchema,
-  StudyTaskRecordSchema,
-  ToLearnItemSchema,
   type HardPreferences,
-  type MasteredItem,
   type PreferenceProposal,
   type SoftStyleMemory,
-  type StudyTaskRecord,
-  type ToLearnItem,
 } from '../core/schemas.ts';
 
 export const EVENT_DEDUP_WINDOW = 2000;
@@ -71,22 +65,6 @@ CREATE TABLE IF NOT EXISTS planning_replay (
   entry_json TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS study_tasks (
-  task_id TEXT PRIMARY KEY,
-  topic_id TEXT NOT NULL,
-  topic TEXT NOT NULL,
-  state TEXT NOT NULL,
-  state_version INTEGER NOT NULL DEFAULT 1,
-  conversation_id INTEGER,
-  scheduled_start TEXT,
-  scheduled_end TEXT,
-  calendar_event_id TEXT,
-  trace_id TEXT,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_study_tasks_state ON study_tasks (state, updated_at);
-
 CREATE TABLE IF NOT EXISTS durable_alarms (
   alarm_key TEXT PRIMARY KEY,
   task_id TEXT NOT NULL,
@@ -128,14 +106,6 @@ CREATE TABLE IF NOT EXISTS feishu_event_dedup (
   received_at TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS knowledge_dag_cache (
-  cache_key TEXT PRIMARY KEY,
-  kind TEXT NOT NULL,
-  payload_json TEXT NOT NULL,
-  synced_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_knowledge_dag_kind ON knowledge_dag_cache (kind);
-
 CREATE TABLE IF NOT EXISTS user_preferences (
   pref_key TEXT PRIMARY KEY,
   value_json TEXT NOT NULL,
@@ -174,11 +144,6 @@ export interface ControlPlaneStore {
   listPendingCompensations(): CompensationEntry[];
   markCompensationResolved(idempotencyKey: string): void;
 
-  /** Updates must advance stateVersion and preserve the task's topicId binding. */
-  upsertStudyTask(task: StudyTaskRecord): void;
-  getStudyTask(taskId: string): StudyTaskRecord | undefined;
-  listStudyTasks(): StudyTaskRecord[];
-
   /** Hard preferences, soft style memory, and HITL proposals. */
   getHardPreferences(): HardPreferences;
   saveHardPreferences(prefs: HardPreferences): HardPreferences;
@@ -186,10 +151,6 @@ export interface ControlPlaneStore {
   saveSoftStyleMemory(memory: SoftStyleMemory): SoftStyleMemory;
   saveProposal(proposal: PreferenceProposal): void;
   listProposals(status?: PreferenceProposal['status']): PreferenceProposal[];
-
-  /** Local SQLite snapshot cache of Notion dual databases (fallback on 429 / offline). */
-  replaceKnowledgeSnapshot(toLearn: readonly ToLearnItem[], mastered: readonly MasteredItem[]): {syncedAt: string};
-  getKnowledgeSnapshot(): {toLearn: ToLearnItem[]; mastered: MasteredItem[]; syncedAt: string | null};
 
   close(): void;
 }
@@ -382,71 +343,6 @@ export function openControlPlaneStore(
     );
   }
 
-  function upsertStudyTask(task: StudyTaskRecord): void {
-    const valid = StudyTaskRecordSchema.parse(task);
-    const {changes} = db.prepare(
-      `INSERT INTO study_tasks (
-         task_id, topic_id, topic, state, state_version, conversation_id,
-         scheduled_start, scheduled_end, calendar_event_id, trace_id, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(task_id) DO UPDATE SET
-         topic = excluded.topic,
-         state = excluded.state,
-         state_version = excluded.state_version,
-         conversation_id = excluded.conversation_id,
-         scheduled_start = excluded.scheduled_start,
-         scheduled_end = excluded.scheduled_end,
-         calendar_event_id = excluded.calendar_event_id,
-         trace_id = excluded.trace_id,
-         updated_at = excluded.updated_at
-       WHERE excluded.state_version > study_tasks.state_version
-         AND excluded.topic_id = study_tasks.topic_id`,
-    ).run(
-      valid.taskId,
-      valid.topicId,
-      valid.topic,
-      valid.state,
-      valid.stateVersion,
-      valid.conversationId,
-      valid.scheduledStart,
-      valid.scheduledEnd,
-      valid.calendarEventId,
-      valid.traceId,
-      valid.createdAt,
-      valid.updatedAt,
-    );
-    if (!changes) throw new Error('Study task conflict: stateVersion must advance and topicId cannot change');
-  }
-
-  function mapStudyTaskRow(row: Record<string, unknown>): StudyTaskRecord {
-    return StudyTaskRecordSchema.parse({
-      taskId: row.task_id,
-      topicId: row.topic_id,
-      topic: row.topic,
-      state: row.state,
-      stateVersion: row.state_version,
-      conversationId: row.conversation_id,
-      scheduledStart: row.scheduled_start,
-      scheduledEnd: row.scheduled_end,
-      calendarEventId: row.calendar_event_id,
-      traceId: row.trace_id,
-      createdAt: row.created_at,
-      updatedAt: row.updated_at,
-    });
-  }
-
-  function getStudyTask(taskId: string): StudyTaskRecord | undefined {
-    const row = db.prepare('SELECT * FROM study_tasks WHERE task_id = ?').get(taskId) as
-      | Record<string, unknown>
-      | undefined;
-    return row ? mapStudyTaskRow(row) : undefined;
-  }
-
-  function listStudyTasks(): StudyTaskRecord[] {
-    const rows = db.prepare('SELECT * FROM study_tasks ORDER BY updated_at DESC').all() as Record<string, unknown>[];
-    return rows.map(mapStudyTaskRow);
-  }
-
   function getHardPreferences(): HardPreferences {
     const row = db.prepare("SELECT value_json FROM user_preferences WHERE pref_key = 'hard'").get() as
       | {value_json: string}
@@ -502,43 +398,6 @@ export function openControlPlaneStore(
     return rows.map(row => PreferenceProposalSchema.parse(JSON.parse(row.payload_json)));
   }
 
-  function replaceKnowledgeSnapshot(
-    toLearn: readonly ToLearnItem[],
-    mastered: readonly MasteredItem[],
-  ): {syncedAt: string} {
-    const validToLearn = toLearn.map(item => ToLearnItemSchema.parse(item));
-    const validMastered = mastered.map(item => MasteredItemSchema.parse(item));
-    const syncedAt = nowIso();
-    runTx(() => {
-      db.exec('DELETE FROM knowledge_dag_cache');
-      const insert = db.prepare(
-        'INSERT INTO knowledge_dag_cache (cache_key, kind, payload_json, synced_at) VALUES (?, ?, ?, ?)',
-      );
-      for (const item of validToLearn) {
-        insert.run(`to_learn:${item.id}`, 'to_learn', JSON.stringify(item), syncedAt);
-      }
-      for (const item of validMastered) {
-        insert.run(`mastered:${item.id}`, 'mastered', JSON.stringify(item), syncedAt);
-      }
-      setMeta('knowledge_dag_synced_at', syncedAt);
-    });
-    return {syncedAt};
-  }
-
-  function getKnowledgeSnapshot(): {toLearn: ToLearnItem[]; mastered: MasteredItem[]; syncedAt: string | null} {
-    const rows = db.prepare('SELECT kind, payload_json FROM knowledge_dag_cache').all() as {
-      kind: string;
-      payload_json: string;
-    }[];
-    const toLearn: ToLearnItem[] = [];
-    const mastered: MasteredItem[] = [];
-    for (const row of rows) {
-      if (row.kind === 'to_learn') toLearn.push(ToLearnItemSchema.parse(JSON.parse(row.payload_json)));
-      else if (row.kind === 'mastered') mastered.push(MasteredItemSchema.parse(JSON.parse(row.payload_json)));
-    }
-    return {toLearn, mastered, syncedAt: getMeta('knowledge_dag_synced_at') ?? null};
-  }
-
   return {
     listPlans() {
       return db.prepare('SELECT state_json FROM planning_proposals ORDER BY version').all()
@@ -571,17 +430,12 @@ export function openControlPlaneStore(
     enqueueCompensation,
     listPendingCompensations,
     markCompensationResolved,
-    upsertStudyTask,
-    getStudyTask,
-    listStudyTasks,
     getHardPreferences,
     saveHardPreferences,
     getSoftStyleMemory,
     saveSoftStyleMemory,
     saveProposal,
     listProposals,
-    replaceKnowledgeSnapshot,
-    getKnowledgeSnapshot,
     close: () => db.close(),
   };
 }

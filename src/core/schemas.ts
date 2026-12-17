@@ -85,57 +85,6 @@ export const PreferenceProposalSchema = z.object({
 
 export type PreferenceProposal = z.infer<typeof PreferenceProposalSchema>;
 
-export const KnowledgeDifficultySchema = z.enum(['L1', 'L2', 'L3']);
-export type KnowledgeDifficulty = z.infer<typeof KnowledgeDifficultySchema>;
-
-export const ToLearnStatusSchema = z.enum(['Backlog', 'Scheduled', 'Active', 'Paused', 'Done']);
-export type ToLearnStatus = z.infer<typeof ToLearnStatusSchema>;
-
-export const ToLearnItemSchema = z.object({
-  id: z.string().min(1),
-  topic: z.string().trim().min(1).max(160),
-  status: ToLearnStatusSchema,
-  difficulty: KnowledgeDifficultySchema,
-  estMinutes: z.number().int().min(15).max(90),
-  prerequisites: z.array(z.string().trim().min(1)).default([]),
-  goalGroup: z.string().trim().min(1).max(120).optional(),
-  calendarEventId: z.string().min(1).optional(),
-});
-
-export type ToLearnItem = z.infer<typeof ToLearnItemSchema>;
-
-export const MasteredItemSchema = z.object({
-  id: z.string().min(1),
-  topic: z.string().trim().min(1).max(160),
-  sourceTopicId: z.string().min(1),
-  feynmanNotes: z.string().min(1),
-  references: z.array(z.string().url()).default([]),
-  masteredAt: InstantSchema,
-});
-
-export type MasteredItem = z.infer<typeof MasteredItemSchema>;
-
-export const StudyTaskStateSchema = z.enum([
-  'DRAFT_PROPOSED',
-  'TOCTOU_REVERIFY',
-  'SCHEDULED',
-  'MERGED_RECOVERY',
-  'WAITING_CHECKIN',
-  'SNOOZED',
-  'PAUSED',
-  'ACTIVE_STUDY',
-  'FEYNMAN_ROUND1',
-  'FEYNMAN_PROBE',
-  'FEYNMAN_SETTLE',
-  'COMMITTING',
-  'COMPLETED',
-]);
-
-export type StudyTaskState = z.infer<typeof StudyTaskStateSchema>;
-
-export const FeynmanVerdictSchema = z.enum(['PASS', 'PARTIAL']);
-export type FeynmanVerdict = z.infer<typeof FeynmanVerdictSchema>;
-
 export const CalendarEventSchema = z.object({
   id: z.string().min(1),
   calendarId: z.string().min(1),
@@ -163,20 +112,3 @@ export const SearchHitSchema = z.object({
 });
 
 export type SearchHit = z.infer<typeof SearchHitSchema>;
-
-export const StudyTaskRecordSchema = z.object({
-  taskId: z.string().min(1),
-  topicId: z.string().min(1),
-  topic: z.string().min(1),
-  state: StudyTaskStateSchema,
-  stateVersion: z.number().int().min(1),
-  conversationId: z.number().int().nullable(),
-  scheduledStart: InstantSchema.nullable(),
-  scheduledEnd: InstantSchema.nullable(),
-  calendarEventId: z.string().nullable(),
-  traceId: z.string().nullable(),
-  createdAt: InstantSchema,
-  updatedAt: InstantSchema,
-});
-
-export type StudyTaskRecord = z.infer<typeof StudyTaskRecordSchema>;

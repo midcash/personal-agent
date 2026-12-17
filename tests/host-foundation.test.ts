@@ -160,6 +160,10 @@ describe('ChronoMind pi-durable host foundation', () => {
   test('two hosts keep independent clocks in durable prompts and store writes', async () => {
     const before = Date.now();
     const first = await startChronoMindHost({...tempOptions(), nowFile: '2000-01-01T00:00:00.123Z'});
+    function assertWriteTime(store: typeof first.store, key: string, expected: string) {
+      assert.equal(store.beginIdempotency(key, 'external_write').acquired, true);
+      assert.equal(store.getIdempotency(key)?.createdAt, expected);
+    }
     try {
       const second = await startChronoMindHost({...tempOptions(), nowFile: '2030-01-01T00:00:00Z'});
       try {
@@ -167,7 +171,7 @@ describe('ChronoMind pi-durable host foundation', () => {
           [first, '2000-01-01T08:00:00.123+08:00'],
           [second, '2030-01-01T08:00:00.000+08:00'],
         ] as const) {
-          assert.equal(host.store.replaceKnowledgeSnapshot([], []).syncedAt, expected);
+          assertWriteTime(host.store, 'clock-check', expected);
           const conv = await host.harness.root(ctx, {agent: {model: host.fastModel}});
           await (await conv.submit({type: 'input', content: 'hello'}, ctx)).wait(ctx);
           assert.ok(JSON.stringify((await conv.context(ctx)).messages).includes(expected));
@@ -175,7 +179,7 @@ describe('ChronoMind pi-durable host foundation', () => {
       } finally {
         await second.close();
       }
-      assert.equal(first.store.replaceKnowledgeSnapshot([], []).syncedAt, '2000-01-01T08:00:00.123+08:00');
+      assertWriteTime(first.store, 'after-close', '2000-01-01T08:00:00.123+08:00');
     } finally {
       await first.close();
     }

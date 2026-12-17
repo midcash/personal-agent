@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {isBrokenCircuitError} from 'cockatiel';
 import {describe, expectTypeOf, test} from 'vitest';
 import type {FeishuInboundEvent} from '../src/core/ports.ts';
 import {nowInDefaultZone} from '../src/core/calendar-time.ts';
@@ -6,16 +7,10 @@ import {
   CalendarEventSchema,
   DEFAULT_HARD_PREFERENCES,
   HardPreferencesSchema,
-  MasteredItemSchema,
   PreferenceProposalSchema,
   SoftStyleMemorySchema,
-  ToLearnItemSchema,
 } from '../src/core/schemas.ts';
-import {
-  MockFeishuCalendarAdapter,
-  MockFeishuMessagingAdapter,
-  MockNotionKnowledgeAdapter,
-} from '../src/adapters/mocks.ts';
+import {MockFeishuCalendarAdapter, MockFeishuMessagingAdapter} from '../src/adapters/mocks.ts';
 import {ExternalRateLimitError, createResilientExecutor, isTransientExternalError} from '../src/adapters/resilience.ts';
 import {createHybridSearchProvider} from '../src/adapters/search-provider.ts';
 
@@ -48,9 +43,6 @@ describe('core zod schemas', () => {
         id: 'p', status: 'pending', kind: 'soft_style', patch: {}, evidenceCount: 1,
         rationale: 'example', createdAt: time, resolvedAt: time,
       }).success, valid);
-      assert.equal(MasteredItemSchema.safeParse({
-        id: 'm', sourceTopicId: 't', topic: 'Raft', feynmanNotes: 'notes', masteredAt: time,
-      }).success, valid);
     }
   });
 
@@ -73,74 +65,9 @@ describe('core zod schemas', () => {
       }),
     );
   });
-
-  test('rejects out-of-range ToLearnItem estMinutes and invalid difficulty', () => {
-    assert.throws(() =>
-      ToLearnItemSchema.parse({
-        id: 't1',
-        topic: 'Raft',
-        status: 'Backlog',
-        difficulty: 'L4',
-        estMinutes: 45,
-      }),
-    );
-    assert.throws(() =>
-      ToLearnItemSchema.parse({
-        id: 't1',
-        topic: 'Raft',
-        status: 'Backlog',
-        difficulty: 'L2',
-        estMinutes: 5,
-      }),
-    );
-  });
 });
 
 describe('external port mocks and resilience', () => {
-  test('Notion write replays bypass a pending 429 and leave it for the next uncached call', async () => {
-    const notion = new MockNotionKnowledgeAdapter();
-    const create = () => notion.createToLearn({topic: 'Raft', difficulty: 'L2', estMinutes: 30}, 'create');
-    const item = await create();
-    const update = () => notion.updateToLearnStatus(item.id, 'Done', undefined, 'update');
-    const master = () => notion.upsertMastered({
-      sourceTopicId: item.id, topic: item.topic, feynmanNotes: 'notes',
-      references: [], masteredAt: '2026-12-12T00:00:00Z',
-    }, 'master');
-    const updated = await update();
-    const mastered = await master();
-    notion.injectRateLimitFailures(1);
-    assert.deepEqual(await create(), item);
-    assert.deepEqual(await update(), updated);
-    assert.deepEqual(await master(), mastered);
-    await assert.rejects(notion.listToLearn(), ExternalRateLimitError);
-    assert.deepEqual(await notion.listToLearn(), [updated]);
-  });
-
-  test('Notion reads, write results and cached replays are detached down to nested arrays', async () => {
-    const notion = new MockNotionKnowledgeAdapter();
-    const create = () => notion.createToLearn({
-      topic: 'Raft', difficulty: 'L2', estMinutes: 30, prerequisites: ['intro'],
-    }, 'create');
-    const item = await create();
-    item.prerequisites.push('bad');
-    const cached = await create();
-    assert.deepEqual(cached.prerequisites, ['intro']);
-    cached.prerequisites.push('bad');
-    const update = () => notion.updateToLearnStatus(item.id, 'Done', undefined, 'update');
-    (await update()).prerequisites.push('bad');
-    (await update()).prerequisites.push('bad');
-    (await notion.listToLearn())[0].prerequisites.push('bad');
-    assert.deepEqual((await notion.listToLearn())[0].prerequisites, ['intro']);
-    const master = () => notion.upsertMastered({
-      sourceTopicId: item.id, topic: item.topic, feynmanNotes: 'notes',
-      references: ['https://example.org'], masteredAt: '2026-12-12T00:00:00Z',
-    }, 'master');
-    (await master()).references.push('bad');
-    (await master()).references.push('bad');
-    (await notion.listMastered())[0].references.push('bad');
-    assert.deepEqual((await notion.listMastered())[0].references, ['https://example.org']);
-  });
-
   test('transient HTTP status checks cover both response conventions', () => {
     for (const field of ['status', 'statusCode']) {
       for (const status of [429, 500, 503, '599']) assert.ok(isTransientExternalError({[field]: status}));
@@ -286,28 +213,50 @@ describe('external port mocks and resilience', () => {
     await unsubscribe();
   });
 
-  test('MockNotionKnowledgeAdapter + Bottleneck/Cockatiel recovers from transient 429 and fails cleanly once exhausted', async () => {
-    const notion = new MockNotionKnowledgeAdapter();
+  test('retries transient 429s up to the configured limit and never retries a permanent error', async () => {
     const executor = createResilientExecutor({
-      minTimeMs: 5,
-      maxAttempts: 3,
-      initialDelayMs: 5,
-      maxDelayMs: 20,
-      breakerThreshold: 10,
+      minTimeMs: 5, maxAttempts: 3, initialDelayMs: 5, maxDelayMs: 20, breakerThreshold: 10,
     });
+    let attempts = 0;
+    const write = async () => {
+      if (++attempts <= 2) throw new ExternalRateLimitError('HTTP 429');
+      return 'success';
+    };
     try {
-      notion.injectRateLimitFailures(2);
-      const created = await executor.execute(() =>
-        notion.createToLearn(
-          {topic: 'MCP Transport', difficulty: 'L2', estMinutes: 40, prerequisites: ['JSON-RPC']},
-          'notion:create:mcp',
-        ),
-      );
-      assert.equal(created.topic, 'MCP Transport');
+      assert.equal(await executor.execute(write), 'success');
+      assert.equal(attempts, 3);
 
-      // Exhaust retries (4 consecutive 429s > maxAttempts=3)
-      notion.injectRateLimitFailures(4);
-      await assert.rejects(() => executor.execute(() => notion.listToLearn()), ExternalRateLimitError);
+      attempts = 0;
+      await assert.rejects(executor.execute(async () => {
+        attempts++;
+        throw new ExternalRateLimitError('HTTP 429');
+      }), ExternalRateLimitError);
+      assert.equal(attempts, 4); // Initial call plus three retries.
+
+      attempts = 0;
+      const denied = Object.assign(new Error('Forbidden'), {status: 403});
+      await assert.rejects(executor.execute(async () => {
+        attempts++;
+        throw denied;
+      }), error => error === denied);
+      assert.equal(attempts, 1);
+    } finally {
+      await executor.stop();
+    }
+  });
+
+  test('an open circuit rejects the next request before dispatch', async () => {
+    const executor = createResilientExecutor({minTimeMs: 0, maxAttempts: 0, breakerThreshold: 2});
+    let calls = 0;
+    const write = async () => {
+      calls++;
+      throw new ExternalRateLimitError('HTTP 429');
+    };
+    try {
+      await assert.rejects(executor.execute(write), ExternalRateLimitError);
+      await assert.rejects(executor.execute(write), ExternalRateLimitError);
+      await assert.rejects(executor.execute(write), isBrokenCircuitError);
+      assert.equal(calls, 2);
     } finally {
       await executor.stop();
     }

@@ -202,7 +202,7 @@ describe('OpenTelemetry GenAI & Langfuse/Phoenix adapter', () => {
           system: 'deepseek',
           model: 'deepseek-v4-pro',
           taskId: 'task-42',
-          stage: 'FEYNMAN_PROBE',
+          stage: 'PLANNING',
         },
         async span => {
           span.setAttribute('gen_ai.usage.input_tokens', 320);
@@ -218,6 +218,7 @@ describe('OpenTelemetry GenAI & Langfuse/Phoenix adapter', () => {
       assert.equal(spans[0]?.attributes['gen_ai.system'], 'deepseek');
       assert.equal(spans[0]?.attributes['gen_ai.request.model'], 'deepseek-v4-pro');
       assert.equal(spans[0]?.attributes['chronomind.task_id'], 'task-42');
+      assert.equal(spans[0]?.attributes['chronomind.stage'], 'PLANNING');
       assert.equal(spans[0]?.attributes['gen_ai.usage.input_tokens'], 320);
     } finally {
       await telemetry.shutdown();

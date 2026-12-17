@@ -18,14 +18,39 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          # PR comparisons need the merge base. Pushes always use the full gate.
+          fetch-depth: ${{ github.event_name == 'push' && 1 || 0 }}
+
+      - name: Detect Markdown-only PR
+        id: changes
+        if: github.event_name == 'pull_request'
+        shell: pwsh
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # Count both sides of a rename, including a source file renamed to Markdown.
+          $files = @(git -c core.quotepath=false diff --name-only --no-renames "$env:BASE_SHA...$env:HEAD_SHA" --)
+          if ($LASTEXITCODE -eq 0 -and $files.Count -gt 0 -and -not ($files -cnotmatch '\.md$')) {
+            'docs_only=true' >> $env:GITHUB_OUTPUT
+          }
+          # Failed or empty comparisons leave docs_only unset and run the full check.
+          exit 0
 
       - uses: actions/setup-node@v4
         with:
           node-version: "22.19.0"
-          cache: "npm"
+          cache: ${{ steps.changes.outputs.docs_only != 'true' && 'npm' || '' }}
+
+      - name: Check documentation
+        if: steps.changes.outputs.docs_only == 'true'
+        run: npm.cmd run check:docs
 
       - name: Install locked Node dependencies
+        if: steps.changes.outputs.docs_only != 'true'
         run: npm.cmd ci --ignore-scripts --no-audit --no-fund
 
-      - name: Offline docs, typecheck, lint, deps and tests
+      - name: Run full offline checks and build Console
+        if: steps.changes.outputs.docs_only != 'true'
         run: npm.cmd run check

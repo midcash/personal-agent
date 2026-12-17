@@ -1,11 +1,5 @@
 import type {Storage, Wake} from '@earendil-works/pi-durable';
-import type {
-  CalendarEvent,
-  MasteredItem,
-  SearchHit,
-  ToLearnItem,
-  ToLearnStatus,
-} from './schemas.ts';
+import type {CalendarEvent, SearchHit} from './schemas.ts';
 
 export interface CalendarTimeWindow {
   readonly startIso: string;
@@ -78,36 +72,6 @@ export interface FeishuMessagingPort {
   sendText(recipientId: string, text: string, idempotencyKey: string): Promise<{messageId: string}>;
   sendCard(recipientId: string, card: FeishuCardMessage, idempotencyKey: string): Promise<{messageId: string}>;
   subscribe(handler: (event: FeishuInboundEvent) => Promise<void>): Promise<() => Promise<void>>;
-}
-
-export interface CreateToLearnInput {
-  readonly topic: string;
-  readonly difficulty: ToLearnItem['difficulty'];
-  readonly estMinutes: number;
-  readonly prerequisites?: readonly string[];
-  readonly goalGroup?: string;
-}
-
-export interface UpsertMasteredInput {
-  readonly topic: string;
-  readonly sourceTopicId: string;
-  readonly feynmanNotes: string;
-  readonly references: readonly string[];
-  readonly masteredAt: string;
-}
-
-/** Notion dual-database contract (backed by Notion MCP in real mode or Mock in offline mode). */
-export interface NotionKnowledgePort {
-  listToLearn(): Promise<ToLearnItem[]>;
-  listMastered(): Promise<MasteredItem[]>;
-  createToLearn(input: CreateToLearnInput, idempotencyKey: string): Promise<ToLearnItem>;
-  updateToLearnStatus(
-    topicId: string,
-    status: ToLearnStatus,
-    calendarEventId: string | undefined,
-    idempotencyKey: string,
-  ): Promise<ToLearnItem>;
-  upsertMastered(input: UpsertMasteredInput, idempotencyKey: string): Promise<MasteredItem>;
 }
 
 export interface SearchQueryInput {
