@@ -107,7 +107,7 @@ export function findProblems(root = ROOT, withLocations = false): string[] {
         problems.push(`${source} path outside check scope: ${url}`);
       } else if (!fs.existsSync(path.join(root, target))) {
         problems.push(`${source} references missing path: ${target}`);
-      } else if (anchor && /\.md$/i.test(target) && !docs.get(target)?.anchors.has(anchor)) {
+      } else if (anchor && docs.has(target) && !docs.get(target)?.anchors.has(anchor)) {
         problems.push(`${source} references missing anchor: ${target}#${anchor}`);
       }
     }
