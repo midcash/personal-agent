@@ -40,6 +40,7 @@ export type Plan = {
   deadline: string;
   preferences: HardPreferences;
   base: HardPreferences;
+  contextToken?: string;
   slots: Slot[];
   status: 'offered' | 'invalid' | 'writing' | 'unresolved' | 'partial' | 'failed' | 'closed' | 'done';
 };
@@ -135,7 +136,7 @@ function inWindow(at: number, window: {start: string; end: string}) {
 }
 
 // Use the same predicates for generating a slot and revalidating its exact approved times.
-function availability(now: number, deadline: string, prefs: HardPreferences, snapshot: CalendarSnapshot) {
+export function availability(now: number, deadline: string, prefs: HardPreferences, snapshot: CalendarSnapshot) {
   const busy = [...snapshot.busy, ...snapshot.study].map(e => range(e.start, e.end));
   const planned = snapshot.study.map(e => range(e.start, e.end));
   const buffer = prefs.bufferMinutes * minute;

@@ -5,7 +5,7 @@ import {createConsole} from '../src/runtime/console/routes.ts';
 
 function fixture(diagnostics = false) {
   const logs: unknown[] = [];
-  const app = createConsole({env: {}, diagnostics, log: entry => logs.push(entry)});
+  const app = createConsole({env: {}, development: true, diagnostics, log: entry => logs.push(entry)});
   onTestFinished(async () => { await app.close(); });
   const root = '/api/console/sessions';
   async function send(path = '', payload: object = {}, method: 'POST' | 'PATCH' = 'POST') {

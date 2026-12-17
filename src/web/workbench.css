@@ -308,3 +308,88 @@ button svg.lucide[width="24"]{width:16px;height:16px;stroke-width:1.65}
 .tools small{font-family:ui-monospace,monospace}
 .setting-row>svg{background:var(--soft);width:36px;height:36px;padding:9px;border-radius:8px;color:var(--sub)}
 @media(max-width:709px){#tabs{display:flex!important}.mobile-tabs{flex:none}.mobile-tabs .tab{flex:1}}
+
+/* In the personal space the calendar and the conversation share the full window. */
+#app.personal{grid-template-columns:minmax(0,1fr)}
+#app.personal #work{grid-column:1/-1}
+.personal .head .brand{padding:0}
+.overlap-actions{margin-top:10px}
+.agent small{font-weight:400;letter-spacing:0}
+#tabs{overflow-x:auto;scrollbar-width:none}
+#tabs .tab-group{flex-shrink:0}
+#calendar .event[data-event-id]{touch-action:none;cursor:grab;user-select:none}
+#calendar .event[data-event-id]:active{cursor:grabbing}
+.event b svg{display:inline-block;vertical-align:baseline;margin-right:3px}
+.resize-handle{position:absolute;height:6px;bottom:0;left:0;right:0;cursor:ns-resize}
+.resize-handle:hover:after{content:'';display:block;width:32%;height:2px;background:var(--edge);border-radius:2px;margin:2px auto}
+.drag-preview{position:absolute;inset-inline:1px;z-index:4;pointer-events:none;border-radius:6px;padding:2px;
+  font-size:11px;font-weight:600;background:color-mix(in srgb,var(--blue-fill) 84%,transparent);border:1px dashed var(--blue-edge);color:var(--blue)}
+.lane-0{--text:var(--blue);--fill:var(--blue-fill);--edge:var(--blue-edge)}
+.lane-1{--text:light-dark(#7c4296,#e9baff);--fill:light-dark(#f1e7fb,#3b254b);--edge:light-dark(#b793d5,#bb81d4)}
+.lane-2{--text:light-dark(#156565,#8fe8e2);--fill:light-dark(#d8f1ef,#153f40);--edge:light-dark(#6ebdb4,#67bfb9)}
+.lane-3{--text:light-dark(#90472d,#fdbb9f);--fill:light-dark(#ffecde,#502d1d);--edge:light-dark(#df9c7c,#d7896b)}
+.cal-foot strong{max-width:40%}
+.cal-foot .flat{min-height:24px}
+.event-options{display:flex;flex-wrap:wrap;gap:8px}
+.event-options label{cursor:pointer;display:grid;grid-template-columns:auto 1fr;column-gap:7px;row-gap:1px;
+  background:var(--soft);border-radius:10px;padding:10px 8px;min-width:158px}
+.event-options label span{display:flex;align-items:center;gap:4px;font-weight:500;color:var(--ink)}
+.event-options input{accent-color:var(--blue);margin:0;width:14px;align-self:center}
+.event-options small{grid-column:2}
+.event-history{font-size:12px;color:var(--weak)}
+.event-history summary{display:flex;align-items:center;gap:6px;margin-bottom:6px}
+.event-history>div,.trash-item{border-top:1px solid var(--line);padding:10px 0;overflow-wrap:anywhere}
+.event-history b{color:var(--sub)}
+dialog{max-height:90dvh;scrollbar-width:thin;overscroll-behavior:contain}
+dialog input[type=number]{width:100%}
+dialog select{min-width:0}
+.task-board{height:100%;container-type:inline-size}
+.task-board .toolbar{border-bottom:1px solid var(--line);flex-wrap:wrap}
+.task-board .scroll{padding-inline:18px}
+.task-item{font-size:13px;padding:12px 0 16px;border-bottom:1px solid var(--line)}
+.task-item .task-title{padding:0;justify-content:flex-start;flex:1;min-width:0;gap:10px}
+.task-title svg{color:var(--blue)}
+.task-title b{font-size:14px;font-weight:500}
+.task-item .details{margin-left:26px;color:var(--weak);font-size:12px}
+.task-item p{margin:2px 0 6px;overflow-wrap:anywhere}
+.pending-tag{color:var(--yellow);background:var(--yellow-fill);padding:1px 6px;border-radius:5px}
+.task-events{margin-top:8px;gap:6px}
+.task-events button{min-height:26px;border-radius:6px;background:var(--soft);font-size:12px;color:var(--sub)}
+@container (max-width:400px){
+  .task-board .toolbar h2{display:none}
+  .task-board .toolbar .seg{margin-left:0;margin-right:auto}
+}
+@media(max-width:400px){
+  #tabs .tab{padding-inline:6px}
+  .personal .head .brand b{font-size:15px}
+  dialog{padding:16px}
+}
+
+/* Proposed adjustments remain distinct from saved events, even where a slot was extended. */
+.suggestion{--text:light-dark(#494099,#d0c6ff);--fill:light-dark(#ede9ff,#322b51);--edge:light-dark(#8776cf,#9e95f7)}
+.event.suggestion{border:1px dashed var(--edge)}
+.legend.suggestion:before{border-style:dashed}
+.answer .review-text{margin:10px 0;padding:12px 14px;background:var(--soft);border-radius:12px;line-height:1.85}
+.answer .review-text::first-line{font-weight:600}
+.answer .progress-text{margin-top:8px;padding-left:11px;border-left:3px solid var(--green-edge)}
+.adjustment header{margin-bottom:4px}
+.adjustment-reason{margin-bottom:9px;font-size:13px;color:var(--sub);overflow-wrap:anywhere}
+.change-row{display:block;width:100%;padding:8px 5px;text-align:left;white-space:normal}
+.change-row+.change-row{border-top:1px solid var(--line)}
+.change-row b{font-weight:500;font-size:13px;overflow-wrap:anywhere}
+.change-row small{background:var(--soft);border-radius:5px;padding:1px 5px;white-space:nowrap}
+.change-row span+span{margin-top:5px;font-size:12px;color:var(--weak);gap:5px}
+.change-row time{white-space:nowrap}
+.change-row time:last-child{font-weight:500;color:var(--ink)}
+.change-row svg{color:var(--weak)}
+.adjustment footer .action{flex-shrink:0}
+.composer{position:relative}
+.examples{margin-right:auto}
+.example-list{background:var(--bg);position:absolute;bottom:53px;left:8px;right:8px;max-height:min(55dvh,370px);
+  border:1px solid var(--line);box-shadow:var(--pop);border-radius:14px;z-index:4;padding:8px}
+.example-list>small{display:block;margin:3px 9px 7px}
+.example-list button{display:flex;justify-content:start;text-align:left;width:100%;white-space:normal;
+  font-size:13px;gap:10px;padding-block:9px}
+.example-list button small,.example-list button svg{flex:none;color:var(--weak)}
+.example-list button svg{margin-left:auto}
+@media(max-width:380px){.composer .model{padding-right:0;gap:4px;font-size:11px}.examples svg{display:none}}

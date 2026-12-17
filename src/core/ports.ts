@@ -7,6 +7,7 @@ export interface CalendarTimeWindow {
 }
 
 export interface CreateStudyEventInput {
+  readonly task?: {id: string; title: string; goal: string};
   readonly title: string;
   readonly start: string;
   readonly end: string;
@@ -17,6 +18,7 @@ export interface CreateStudyEventInput {
 
 /** PR A cannot mutate existing events or select the calendar at call time. */
 export interface PlanningCalendar {
+  readonly contextToken?: () => string;
   readonly studyCalendarId: string;
   listPrimaryBusy(window: CalendarTimeWindow): Promise<BusyInterval[]>;
   listStudyEvents(window: CalendarTimeWindow): Promise<CalendarEvent[]>;

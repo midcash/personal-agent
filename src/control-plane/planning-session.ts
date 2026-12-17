@@ -40,16 +40,16 @@ function proposal(plan: Plan, reason: string): FeishuCardMessage {
 }
 
 function report(plan: Plan) {
-  const statuses = {verified: '已回读', pending: '结果未决', waiting: '未执行', rejected: '飞书已拒绝'};
+  const statuses = {verified: '已回读', pending: '结果未决', waiting: '未执行', rejected: '日历已拒绝'};
   const details = plan.slots.map(s => s.title + '（' + statuses[s.status] + '）').join('、');
-  if (plan.status === 'done') return '已写入专属子日历并逐项核对。' + details;
+  if (plan.status === 'done') return '已写入日历并逐项核对。' + details;
   if (plan.status === 'closed') return '已按你的核对结果结案，可以提交新目标。' + details + '。未决项未计为成功，不会补写或删除。';
   if (plan.status === 'unresolved') {
-    return '已停止写入。' + details + '。请查看专属子日历，核实后回复「已核对 ' + plan.id +
+    return '已停止写入。' + details + '。请查看日历，核实后回复「已核对 ' + plan.id +
       '」结束本次处理。未核实前可回复「查看排期」重新核对，不会自动补写或删除。';
   }
   if (plan.status === 'failed') return '本次没有创建日程。' + details + '。请检查日历权限和连接后重新规划。';
-  return '已停止写入，请核对专属子日历。' + details + '。不会自动补写或删除。';
+  return '已停止写入，请核对日历。' + details + '。不会自动补写或删除。';
 }
 
 export function createPlanningSession(deps: Dependencies) {
@@ -83,6 +83,7 @@ export function createPlanningSession(deps: Dependencies) {
     const plan: Plan = {
       version, id: randomUUID().replaceAll('-', '').slice(0, 12), status: 'offered',
       deadline, goal, base, preferences, slots,
+      contextToken: calendar.contextToken?.(),
     };
     store.savePlan(plan);
     log({operation: 'offer', version, deadline, limits: preferences, slots: outcomes(plan),
@@ -129,6 +130,12 @@ export function createPlanningSession(deps: Dependencies) {
       }
       if (action.actionType === 'confirm') {
         log({operation: 'confirm', version: current.version});
+        if (current.contextToken !== calendar.contextToken?.()) {
+          current.status = 'invalid';
+          store.savePlan(current);
+          log({operation: 'stale', version: current.version});
+          return '任务进度或偏好已变更，此确认已失效。请根据最新情况重新规划。';
+        }
         const result = await writeApproved(ctx, current);
         if (result === 'conflict' || result === 'expired') {
           const updated = store.getHardPreferences();

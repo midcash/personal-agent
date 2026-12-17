@@ -113,6 +113,7 @@ export async function writeApproved(ctx: WriteContext, plan: Plan) {
         const result = await ctx.calendar.createStudyEvent({
           title: slot.title, start: slot.start, end: slot.end, timeZone: plan.preferences.timeZone,
           description: marker(slot), idempotencyKey: slot.key,
+          task: {id: slot.key, title: slot.title, goal: plan.goal.goal},
         });
         if ('rejected' in result) slot.status = 'rejected';
         else slot.eventId = result.id;

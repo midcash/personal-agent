@@ -43,7 +43,7 @@ const quietQuestion = '请单独说明勿扰时段，例如 23:00 到 08:30 勿�
 const durationQuestion = '请明确每日上限和缓冲分钟数。';
 
 // Compare integer quantities exactly. Never match just the suffix of a decimal.
-function durationMinutes(clause: string) {
+export function durationMinutes(clause: string) {
   const values = [...clause.matchAll(/(?<![\d.+-])(\d+)(?:\.(\d+))?\s*(分钟|小时)/g)];
   if (values.length !== 1) return;
   const [, whole, fraction = '', unit] = values[0];

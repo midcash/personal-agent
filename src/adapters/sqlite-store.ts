@@ -14,6 +14,18 @@ import {
 export const EVENT_DEDUP_WINDOW = 2000;
 export const IDEMPOTENCY_RETENTION_WINDOW = 2000;
 
+/** Console databases live in the same isolated mode directory as their host. */
+export function openConsoleDatabase(path: string): DatabaseSync {
+  const db = new DatabaseSync(path);
+  try {
+    db.exec('PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON');
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
 export type IdempotencyStatus = 'PENDING' | 'COMMITTED' | 'FAILED';
 
 export type IdempotencyClaim =
