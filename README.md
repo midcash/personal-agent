@@ -40,7 +40,10 @@ npm.cmd run dev:console
 
 ## 离线检查与宿主自检
 
-`npm.cmd run check` 依次执行文档路径检查、类型检查、ESLint、依赖边界检查和 Vitest。单独运行测试可用 `npm.cmd run test -- tests/host-foundation.test.ts`。
+- `npm.cmd run check:docs` 无需安装依赖。检查根目录、`docs/` 和 `.github/` 下 Markdown 的仓内相对链接、标题锚点，以及 README 中的仓内代码路径和必要运行文件。它无法判断内容是否过时，也不会执行文档中的命令。
+- `npm.cmd run check` 依次执行上述文档检查、类型检查、ESLint、依赖边界检查、Vitest 和 Console 构建。单独运行测试可用 `npm.cmd run test -- tests/host-foundation.test.ts`。
+
+[CI](.github/workflows/ci.yml) 对仅修改 Markdown 的 PR 跳过依赖安装，只运行文档检查。其他 PR、无法判定变更范围的 PR 和推送到 `main` 的提交均运行完整检查。
 
 `npm.cmd start` 在离线模式启动并关闭宿主，无需模型密钥。成功时输出 `chronomind.host.started`，释放锁后输出 `chronomind.host.stopped`。失败时输出 `chronomind.host.failed` 并返回退出码 1。它和 `start:deepseek` 都只执行一次自检，不监听 HTTP 端口。兼容参数 `--port` 仅校验格式，显式传入会提示忽略。
 
@@ -111,6 +114,6 @@ npm.cmd run start:feishu -- --data $data
 ## 文档导航
 
 - [产品方向与领域术语](docs/product-direction.md)和[业务验收场景](docs/product-behavior.md)描述用户怎样使用、哪些结果可以验收。
-- [交付路线图](docs/roadmap.md)维护阶段顺序、当前进度与 PR 范围。
-- [协作约定](AGENTS.md)和[验证流程](.agents/skills/verify/SKILL.md)说明如何修改与交付。
+- [交付路线图](docs/roadmap.md)维护阶段顺序、里程碑范围与验收规格。
+- [协作约定](AGENTS.md)说明日常检查方式，准备提 PR 或明确验收时使用[交付清单](docs/delivery-checklist.md)。
 - [架构与模块地图](ARCHITECTURE.md)记录现状及决策索引。旧版已归档到 Git 标签 `v0.1.0`。
