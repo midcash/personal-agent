@@ -14,7 +14,7 @@ export interface ConfiguredModels {
   readonly models: ReturnType<typeof createModels>;
   /** Default/fast tier model (routing, compaction, summaries). */
   readonly fastModel: ModelRef;
-  /** Strong tier model (DAG planning, Feynman probing & judging). */
+  /** Strong tier model. */
   readonly strongModel: ModelRef;
   readonly availableModels: readonly ModelRef[];
 }

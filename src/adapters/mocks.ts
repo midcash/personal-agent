@@ -3,24 +3,12 @@ import {DEFAULT_TIME_ZONE, range} from '../core/calendar-time.ts';
 import type {
   CalendarTimeWindow,
   CreateStudyEventInput,
-  CreateToLearnInput,
   FeishuCalendarPort,
   FeishuCardMessage,
   FeishuInboundEvent,
   FeishuMessagingPort,
-  NotionKnowledgePort,
-  UpsertMasteredInput,
 } from '../core/ports.ts';
-import {
-  CalendarEventSchema,
-  MasteredItemSchema,
-  ToLearnItemSchema,
-  type CalendarEvent,
-  type MasteredItem,
-  type ToLearnItem,
-  type ToLearnStatus,
-} from '../core/schemas.ts';
-import {ExternalRateLimitError} from './resilience.ts';
+import {CalendarEventSchema, type CalendarEvent} from '../core/schemas.ts';
 
 function listEventsInWindow(events: Iterable<CalendarEvent>, window: CalendarTimeWindow): CalendarEvent[] {
   const [winStart, winEnd] = range(window.startIso, window.endIso);
@@ -170,105 +158,5 @@ export class MockFeishuMessagingAdapter implements FeishuMessagingPort {
     for (const handler of this.subscribers) {
       await handler(event);
     }
-  }
-}
-
-export class MockNotionKnowledgeAdapter implements NotionKnowledgePort {
-  private readonly toLearn = new Map<string, ToLearnItem>();
-  private readonly mastered = new Map<string, MasteredItem>();
-  private readonly idempotencyCache = new Map<string, unknown>();
-  private pending429Failures = 0;
-
-  /** Inject deterministic Notion HTTP 429 failures for resilience and compensation tests. */
-  injectRateLimitFailures(count: number): void {
-    this.pending429Failures = Math.max(0, Math.floor(count));
-  }
-
-  seedToLearn(item: ToLearnItem): void {
-    const valid = ToLearnItemSchema.parse(item);
-    this.toLearn.set(valid.id, valid);
-  }
-
-  seedMastered(item: MasteredItem): void {
-    const valid = MasteredItemSchema.parse(item);
-    this.mastered.set(valid.sourceTopicId, valid);
-  }
-
-  private maybeThrow429(): void {
-    if (this.pending429Failures > 0) {
-      this.pending429Failures--;
-      throw new ExternalRateLimitError('Simulated Notion API HTTP 429 rate limit', 100);
-    }
-  }
-
-  async listToLearn(): Promise<ToLearnItem[]> {
-    this.maybeThrow429();
-    return structuredClone([...this.toLearn.values()]);
-  }
-
-  async listMastered(): Promise<MasteredItem[]> {
-    this.maybeThrow429();
-    return structuredClone([...this.mastered.values()]);
-  }
-
-  async createToLearn(input: CreateToLearnInput, idempotencyKey: string): Promise<ToLearnItem> {
-    const cached = this.idempotencyCache.get(idempotencyKey) as ToLearnItem | undefined;
-    if (cached) return structuredClone(cached);
-    this.maybeThrow429();
-
-    const item = ToLearnItemSchema.parse({
-      id: `topic-${randomUUID().slice(0, 8)}`,
-      topic: input.topic,
-      status: 'Backlog',
-      difficulty: input.difficulty,
-      estMinutes: input.estMinutes,
-      prerequisites: [...(input.prerequisites ?? [])],
-      goalGroup: input.goalGroup,
-    });
-    this.toLearn.set(item.id, item);
-    this.idempotencyCache.set(idempotencyKey, item);
-    return structuredClone(item);
-  }
-
-  async updateToLearnStatus(
-    topicId: string,
-    status: ToLearnStatus,
-    calendarEventId: string | undefined,
-    idempotencyKey: string,
-  ): Promise<ToLearnItem> {
-    const cached = this.idempotencyCache.get(idempotencyKey) as ToLearnItem | undefined;
-    if (cached) return structuredClone(cached);
-    this.maybeThrow429();
-
-    const existing = this.toLearn.get(topicId);
-    if (!existing) throw new Error(`To-Learn topic not found: ${topicId}`);
-
-    const updated = ToLearnItemSchema.parse({
-      ...existing,
-      status,
-      calendarEventId: calendarEventId ?? existing.calendarEventId,
-    });
-    this.toLearn.set(topicId, updated);
-    this.idempotencyCache.set(idempotencyKey, updated);
-    return structuredClone(updated);
-  }
-
-  async upsertMastered(input: UpsertMasteredInput, idempotencyKey: string): Promise<MasteredItem> {
-    const cached = this.idempotencyCache.get(idempotencyKey) as MasteredItem | undefined;
-    if (cached) return structuredClone(cached);
-    this.maybeThrow429();
-
-    const existing = this.mastered.get(input.sourceTopicId);
-    const record = MasteredItemSchema.parse({
-      id: existing?.id ?? `mastered-${randomUUID().slice(0, 8)}`,
-      topic: input.topic,
-      sourceTopicId: input.sourceTopicId,
-      feynmanNotes: input.feynmanNotes,
-      references: [...input.references],
-      masteredAt: input.masteredAt,
-    });
-    this.mastered.set(input.sourceTopicId, record);
-    this.idempotencyCache.set(idempotencyKey, record);
-    return structuredClone(record);
   }
 }

@@ -35,4 +35,4 @@
 
 ## 架构决策
 
-[ADR 001](docs/adr/001-chronomind-harness-foundation.md)记录宿主与分层的历史决策。Notion 和费曼学习流程等历史代码已退出当前产品范围。后续只为已确定、影响长期实现的技术取舍另记 ADR。
+[ADR 001](docs/adr/001-chronomind-harness-foundation.md)记录宿主与分层的历史决策。后续只为已确定、影响长期实现的技术取舍另记 ADR。

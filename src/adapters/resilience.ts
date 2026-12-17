@@ -72,7 +72,7 @@ export function isTransientExternalError(error: unknown): boolean {
 
 /**
  * Combines Bottleneck minimum spacing and concurrency limits with Cockatiel exponential-backoff retry
- * and consecutive circuit breaking for in-process protection of external APIs (e.g., Notion MCP).
+ * and consecutive circuit breaking for in-process protection of external APIs.
  */
 export function createResilientExecutor(options: ResilienceOptions = {}): ResilientExecutor {
   const limiter = new Bottleneck({

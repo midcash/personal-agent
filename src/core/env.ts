@@ -17,9 +17,6 @@ export const ALLOWED_ENV_KEYS = new Set([
   'FEISHU_OWNER_OPEN_ID',
   'FEISHU_CALENDAR_ID',
   'FEISHU_STUDY_CALENDAR_ID',
-  'NOTION_API_KEY',
-  'NOTION_TO_LEARN_DB_ID',
-  'NOTION_MASTERED_DB_ID',
 ]);
 
 export function feishuConfig(env: Record<string, string | undefined>) {
