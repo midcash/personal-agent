@@ -53,6 +53,12 @@ const cases: Case[] = [
   ...['联调完成了，但我不确定。', '联调完成了，不过我还不太确定。', '我不确定，联调完成了。', '联调完成了，可能吧。', '我不确定联调完成了。']
     .map((text): Case => [text + '脚本写完了。', {done: ['整理讲稿'], never: ['接口联调'], asks: true}]),
   ['联调完成了，脚本进度不确定。', {done: ['接口联调'], never: ['整理讲稿']}],
+  // Held out: aliases the reading prompt does not mention.
+  ['稿子改完了。', {done: ['整理讲稿'], never: ['接口联调', '模拟面试', '晚间阅读']}],
+  ['面试演练已经做完了。', {done: ['模拟面试'], never: ['接口联调', '整理讲稿', '晚间阅读']}],
+  ['读书那块搞定了，用了四十分钟。', {done: ['晚间阅读'], fields: {晚间阅读: {actualMinutes: 40}}}],
+  ['接口调通了，花了五十分钟，还差错误码没对完。', {never: ['接口联调'], fields: {接口联调: {actualMinutes: 50}}}],
+  ['阅读那个弄完了。', {never: ['晚间阅读', '论文阅读'], asks: true}, {tasks: [...day, '论文阅读']}],
   ['脚本还要一到两小时', {asks: true, never: anyTask}],
   ['联调实际花了60分钟，边界测试还要半小时。', {fields: {接口联调: {actualMinutes: 60, remainingMinutes: 30, remainingWork: '边界测试'}}},
     {estimate: 45}],
