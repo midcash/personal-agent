@@ -38,7 +38,6 @@ try {
     assert.equal(host.store.latestPlan()?.status, 'done');
     assert.equal((await events()).length, 2);
     assert.equal(host.counts.model, 2);
-    assert.equal(host.counts.tool, 0);
     assert.equal(host.telemetry.getFinishedSpans().filter(s => s.attributes['gen_ai.request.model']).length, 2);
     console.log('GOAL-01 PREF-01 CAL-01: clarified, proposed, confirmed and verified on synthetic calendar');
   } finally {

@@ -2,13 +2,11 @@ import {
   ProxyTracerProvider,
   SpanKind,
   SpanStatusCode,
-  type Attributes,
   type Context,
   type Span,
   type Tracer,
 } from '@opentelemetry/api';
 import type {AssistantMessageEventStream} from '@earendil-works/pi-ai';
-import type {ToolRegistration} from '@earendil-works/pi-durable';
 import {OTLPTraceExporter} from '@opentelemetry/exporter-trace-otlp-http';
 import {resourceFromAttributes} from '@opentelemetry/resources';
 import {
@@ -20,7 +18,7 @@ import {
 } from '@opentelemetry/sdk-trace';
 
 export const DEFAULT_LANGFUSE_OTLP_ENDPOINT = 'https://cloud.langfuse.com/api/public/otel';
-export const SERVICE_NAME = 'chronomind-harness';
+const SERVICE_NAME = 'chronomind-harness';
 
 export interface OtlpConfig {
   readonly enabled: boolean;
@@ -42,7 +40,7 @@ function traceTarget(configured?: string) {
   const langfuse = (cloud || local) && base === '/api/public/otel';
   url.pathname = base + '/v1/traces';
   url.hash = '';
-  return {langfuse, endpoint: url.href, uiBase: langfuse ? url.origin : url.origin + base};
+  return {langfuse, endpoint: url.href};
 }
 
 export function resolveOtlpConfig(
@@ -68,17 +66,6 @@ export function resolveOtlpConfig(
       'x-langfuse-ingestion-version': '4',
     },
   };
-}
-
-export function buildExternalTraceUrl(
-  traceId: string,
-  env: Record<string, string | undefined> = process.env,
-): string | null {
-  if (!traceId.trim()) return null;
-  const {langfuse, uiBase} = traceTarget(env.OTEL_EXPORTER_OTLP_ENDPOINT);
-  if (!langfuse) return `${uiBase}/traces/${encodeURIComponent(traceId)}`;
-  const projectId = env.LANGFUSE_PROJECT_ID?.trim();
-  return projectId ? `${uiBase}/project/${encodeURIComponent(projectId)}/traces/${encodeURIComponent(traceId)}` : null;
 }
 
 export interface TelemetryRuntime {
@@ -149,8 +136,8 @@ export function createTelemetry(options: InitTelemetryOptions = {}): TelemetryRu
   };
 }
 
-// Actual requests may carry private prompts, tool arguments, URLs or provider errors.
-// Export only bounded metadata and counters, including on a failed stream or tool.
+// Actual requests may carry private prompts, URLs or provider errors.
+// Export only bounded metadata and counters, including on a failed stream.
 function endOperation(span: Span, failure?: string): void {
   if (failure) span.setAttribute('error.type', failure);
   span.setStatus({code: failure ? SpanStatusCode.ERROR : SpanStatusCode.OK});
@@ -195,64 +182,4 @@ export function traceModelStream(
     endOperation(span, 'request_error');
     throw error;
   }
-}
-
-export function traceTool(tracer: Tracer, tool: ToolRegistration): ToolRegistration {
-  return {
-    ...tool,
-    async execute(args, api, context) {
-      const span = tracer.startSpan(`execute_tool ${tool.name}`, {
-        attributes: {'gen_ai.operation.name': 'execute_tool', 'gen_ai.tool.name': tool.name},
-      });
-      try {
-        const result = await tool.execute(args, api, context);
-        endOperation(span, result.isError ? 'tool_error' : undefined);
-        return result;
-      } catch (error) {
-        endOperation(span, 'tool_error');
-        throw error;
-      }
-    },
-  };
-}
-
-export interface GenAiSpanMeta {
-  readonly operationName: string;
-  readonly system: string;
-  readonly model: string;
-  readonly taskId?: string;
-  readonly stage?: string;
-  readonly attributes?: Attributes;
-}
-
-/** Run an async operation inside a standard OTel GenAI Semantic Conventions span. */
-export async function withGenAiSpan<T>(
-  tracer: Tracer,
-  meta: GenAiSpanMeta,
-  fn: (span: Span) => Promise<T>,
-): Promise<{result: T; traceId: string}> {
-  return tracer.startActiveSpan(
-    meta.operationName,
-    {
-      attributes: {
-        'gen_ai.operation.name': meta.operationName,
-        'gen_ai.system': meta.system,
-        'gen_ai.request.model': meta.model,
-        ...(meta.taskId ? {'chronomind.task_id': meta.taskId} : {}),
-        ...(meta.stage ? {'chronomind.stage': meta.stage} : {}),
-        ...(meta.attributes ?? {}),
-      },
-    },
-    async span => {
-      try {
-        const result = await fn(span);
-        const traceId = span.spanContext().traceId;
-        endOperation(span);
-        return {result, traceId};
-      } catch (error) {
-        endOperation(span, 'operation_error');
-        throw error;
-      }
-    },
-  );
 }

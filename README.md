@@ -41,7 +41,8 @@ npm.cmd run dev:console
 ## 离线检查与宿主自检
 
 - `npm.cmd run check:docs` 无需安装依赖。检查根目录、`docs/` 和 `.github/` 下 Markdown 的仓内相对链接、标题锚点，以及 README 中的仓内代码路径和必要运行文件。它无法判断内容是否过时，也不会执行文档中的命令。
-- `npm.cmd run check` 依次执行上述文档检查、类型检查、ESLint、依赖边界检查、属性测试清单检查、Vitest 与测试名清单核对，最后构建 Console。ESLint 启用 JS 与 TypeScript 推荐规则，前端另启用 React Hooks 规则，警告也算失败。单独运行测试可用 `npm.cmd run test -- tests/host-foundation.test.ts`。
+- `npm.cmd run check` 依次执行上述文档检查、类型检查、ESLint、依赖边界检查、死代码检查、属性测试清单检查、Vitest 与测试名清单核对，最后构建 Console。ESLint 启用 JS 与 TypeScript 推荐规则，前端另启用 React Hooks 规则，警告也算失败。单独运行测试可用 `npm.cmd run test -- tests/host-foundation.test.ts`。
+- 死代码检查按 [knip 配置](knip.json)运行两遍。第一遍把测试也算作使用方，拦截未使用的文件、导出、类型和依赖。第二遍只看生产入口，拦截只被测试引用的整个源码文件和依赖，不拦存活文件里只供单元测试调用的导出。不设临时豁免名单，确实不用的代码直接删除。可单独运行 `npm.cmd run lint:dead`。
 - [属性测试清单](tests/property-coverage.json)把 `src/core/` 的每个运行时导出标为属性测试、豁免或暂缓，后两类须写明理由。标为属性测试的导出必须由 fast-check 断言实际调用到，同名的回调参数等遮蔽绑定不算。新增未标注的导出、删掉属性测试或留下过期条目都会失败。
 - [测试名清单](tests/test-inventory.json)记录 Vitest 实际收集并通过的全部用例。用例被删除、改名、跳过、重名或未登记时检查失败。有意新增、删除或改名用例后运行 `npm.cmd run test:inventory` 重写清单。新增用例无需说明，删除或改名的用例要在 PR 中逐项说明原因。
 
@@ -65,7 +66,7 @@ $data = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
 npm.cmd run start:deepseek -- --data $data
 ```
 
-使用 `npm.cmd run check:real` 单独检查快、强两档模型。脚本创建全新临时宿主数据目录，按不同模型 ID 各发一次固定短请求，最多两次，每次最多 64 个输出 token，30 秒超时，关闭重试和工具。检查回复、调用次数和内存 Span 后清理临时目录，不向外部追踪服务导出。默认 `npm.cmd run check` 不会执行此脚本。
+使用 `npm.cmd run check:real` 单独检查快、强两档模型。脚本创建全新临时宿主数据目录，按不同模型 ID 各发一次固定短请求，最多两次，每次最多 64 个输出 token，30 秒超时，关闭重试。宿主不注册工具。检查回复、调用次数和内存 Span 后清理临时目录，不向外部追踪服务导出。默认 `npm.cmd run check` 不会执行此脚本。
 
 另用 `npm.cmd run check:planning-real` 验证目标规划。该脚本在全新临时目录中用快模型处理两条合成输入，每次最多 900 个输出 token、限时 30 秒、无重试。第一次应追问期限，补充后应给出两项各 30 分钟的任务。脚本断言确认前零写入、确认后两项回读一致。飞书和日历均为模拟，脚本结束后释放宿主并清理临时目录。两个真实检查都不纳入默认离线检查。
 
@@ -109,7 +110,7 @@ npm.cmd run start:feishu -- --data $data
 
 飞书常驻模式、`npm.cmd run check:real` 和 `npm.cmd run check:planning-real` 都只在内存中记录追踪数据，不向外部服务导出。
 
-默认配置的真实模型宿主可通过 [Langfuse Cloud OTLP/HTTP](https://langfuse.com/integrations/native/opentelemetry) 导出追踪数据。同时填写 `LANGFUSE_SECRET_KEY` 和 `LANGFUSE_PROJECT_ID` 启用导出。两项都留空时关闭导出，只填一项时启动会报错。模型和工具自动记录调用状态，模型还记录用量、缓存命中比例和 SDK 估算费用。自动埋点不发送对话内容、工具参数或错误正文。
+默认配置的真实模型宿主可通过 [Langfuse Cloud OTLP/HTTP](https://langfuse.com/integrations/native/opentelemetry) 导出追踪数据。同时填写 `LANGFUSE_SECRET_KEY` 和 `LANGFUSE_PROJECT_ID` 启用导出。两项都留空时关闭导出，只填一项时启动会报错。模型调用自动记录调用状态、用量、缓存命中比例和 SDK 估算费用。宿主不注册工具，所以没有工具级埋点。自动埋点不发送对话内容或错误正文。
 
 美区可将 `OTEL_EXPORTER_OTLP_ENDPOINT` 设为 `https://us.cloud.langfuse.com/api/public/otel`。官方区域 HTTPS 根地址也会自动补齐 Langfuse 路径。切换本地 Phoenix 时改为 `http://127.0.0.1:6006`，原有 Langfuse 配置可保留。基础地址会自动补齐 `/v1/traces`，也可传入已有此后缀的完整地址。仅官方区域 HTTPS 地址和本机回环地址的 `/api/public/otel` 路径会使用 Langfuse 请求头。离线宿主默认关闭追踪导出。
 

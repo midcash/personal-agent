@@ -1,6 +1,6 @@
 # ADR 001: 重构为 ChronoMind Harness 并切分底座原语与控制面
 
-> **适用范围更新**　四层架构、宿主与端口隔离决策仍适用。下文的 Notion、旧学习流程和 PR 排期仅保留历史背景。现行需求见[产品方向](../product-direction.md)，阶段顺序见[交付路线图](../roadmap.md)。
+> **适用范围更新**　四层架构、宿主与端口隔离决策仍适用。下文的 Notion、旧学习流程和 PR 排期仅保留历史背景。`bottleneck` 与 `cockatiel`、SQLite 补偿队列、双路检索与联网工具，以及 Cloudflare DO 运行时抽象均已删除，相关描述同样只作历史背景。现行需求见[产品方向](../product-direction.md)，阶段顺序见[交付路线图](../roadmap.md)。
 
 - **状态**：已采纳（2026-12）
 - **基线归档**：Tag `v0.1.0`

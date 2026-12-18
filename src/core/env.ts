@@ -8,7 +8,6 @@ export const ALLOWED_ENV_KEYS = new Set([
   'DEEPSEEK_FAST_MODEL',
   'DEEPSEEK_STRONG_MODEL',
   'DEEPSEEK_BASE_URL',
-  'TAVILY_API_KEY',
   'OTEL_EXPORTER_OTLP_ENDPOINT',
   'LANGFUSE_SECRET_KEY',
   'LANGFUSE_PROJECT_ID',
@@ -30,10 +29,9 @@ export function feishuConfig(env: Record<string, string | undefined>) {
   }).parse({appId: env.FEISHU_APP_ID, appSecret: env.FEISHU_APP_SECRET, owner: env.FEISHU_OWNER_OPEN_ID, calendarId});
 }
 
-export const HostModeSchema = z.enum(['offline', 'deepseek'], {error: 'mode must be offline or deepseek'});
-export type HostMode = z.infer<typeof HostModeSchema>;
+const HostModeSchema = z.enum(['offline', 'deepseek'], {error: 'mode must be offline or deepseek'});
 
-export const HostOptionsSchema = z.object({
+const HostOptionsSchema = z.object({
   mode: HostModeSchema,
   data: z.string().refine(value => value.trim().length > 0, 'Invalid data directory').optional(),
   port: z.number().int().min(0).max(65535),

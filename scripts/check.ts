@@ -7,6 +7,16 @@ export {checkDocs, findProblems, REFERENCE_PREFIXES, REQUIRED_RUNTIME_FILES} fro
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 
+/** The dead-code gate. tests/dead-code-gate.test.ts runs the same arguments against fixtures. */
+export const KNIP_RUNS = [
+  // Count tests as users: unused files, exports, types and dependencies.
+  // knip.json declares production entries that its hints would wrongly call redundant here.
+  ['--no-progress', '--no-config-hints'],
+  // Production entries only: whole source files and dependencies that only tests reach.
+  // Exports that production never calls but unit tests use are not caught here.
+  ['--no-progress', '--production', '--include', 'files,dependencies'],
+] as const;
+
 function main(): number {
   if (checkDocs()) return 1;
 
@@ -14,6 +24,7 @@ function main(): number {
     ['typescript/bin/tsc', '-p', 'tsconfig.json'],
     ['eslint/bin/eslint.js', '.', '--max-warnings', '0'],
     ['dependency-cruiser/bin/dependency-cruiser.mjs', '--config', '.dependency-cruiser.mjs', 'src'],
+    ...KNIP_RUNS.map(args => ['knip/bin/knip.js', ...args]),
   ];
   for (const [bin, ...args] of steps) {
     const program = path.join(ROOT, 'node_modules', bin);

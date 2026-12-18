@@ -1,5 +1,5 @@
-import type {Storage, Wake} from '@earendil-works/pi-durable';
-import type {CalendarEvent, SearchHit} from './schemas.ts';
+import type {Storage} from '@earendil-works/pi-durable';
+import type {CalendarEvent} from './schemas.ts';
 
 export interface CalendarTimeWindow {
   readonly startIso: string;
@@ -44,7 +44,7 @@ export interface FeishuCalendarPort {
   deleteStudyEvent(eventId: string, idempotencyKey: string): Promise<void>;
 }
 
-export interface CardActionButton {
+interface CardActionButton {
   readonly label: string;
   readonly actionType: string;
   readonly taskId: string;
@@ -74,35 +74,9 @@ export interface FeishuMessagingPort {
   subscribe(handler: (event: FeishuInboundEvent) => Promise<void>): Promise<() => Promise<void>>;
 }
 
-export interface SearchQueryInput {
-  readonly query: string;
-  readonly limit?: number;
-  readonly signal?: AbortSignal;
-}
-
-export interface SearchResponse {
-  readonly provider: 'tavily' | 'web_tools';
-  readonly degraded: boolean;
-  readonly degradedReason?: string;
-  readonly hits: SearchHit[];
-}
-
-export interface SearchProviderPort {
-  search(input: SearchQueryInput): Promise<SearchResponse>;
-}
-
-/**
- * Storage/Alarm abstraction keeping Local-First SQLite default while allowing
- * zero-business-logic migration to Cloudflare Durable Objects.
- */
+/** Opens the Harness session storage. Tests inject failing adapters to check cleanup. */
 export interface DurableRuntimeAdapter {
-  readonly kind: 'local-sqlite' | 'cloudflare-do';
   openStorage(): Promise<Storage>;
-  /**
-   * Omit to keep pi-durable's local timers. External runtimes arm/cancel their
-   * alarm from this snapshot and call Harness.resume() when the alarm fires.
-   */
-  onWake?(wake: Wake): void;
   /** Release adapter resources. The Harness owns the opened Storage. */
   close(): Promise<void>;
 }
