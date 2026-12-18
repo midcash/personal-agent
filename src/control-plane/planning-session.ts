@@ -3,7 +3,8 @@ import {ZodError} from 'zod';
 import type {Harness, ModelRef} from '@earendil-works/pi-durable';
 import {instant, nowInDefaultZone} from '../core/calendar-time.ts';
 import {planPreferences, reviewGoal, revisedDeadline, schedule, type Goal, type Plan, type Replay} from '../core/planning.ts';
-import type {FeishuCardMessage, FeishuInboundEvent, FeishuMessagingPort, PlanningCalendar} from '../core/ports.ts';
+import type {PlanningInput, PlanningReply} from '../core/planning-channel.ts';
+import type {PlanningCalendar} from '../core/ports.ts';
 import type {ControlPlaneStore} from '../adapters/sqlite-store.ts';
 import {decompose} from './goal-agent.ts';
 import {outcomes, reconcile, snapshot, writeApproved} from './calendar-write.ts';
@@ -14,30 +15,13 @@ interface Dependencies {
   store: ControlPlaneStore;
   now: () => number;
   calendar: PlanningCalendar;
-  messaging: Pick<FeishuMessagingPort, 'sendText' | 'sendCard'>;
+  /** Delivers each reply through the owner's channel before the next input is processed. */
+  respond: (reply: PlanningReply) => Promise<unknown>;
   owner: string;
   onReplay?: (entry: Replay) => void;
 }
 
 const expiredReply = '提案已过期，未写入日历。请重新提供目标和未来的截止日期与时间。';
-
-function proposal(plan: Plan, reason: string): FeishuCardMessage {
-  const {id, version, preferences: p} = plan;
-  const times = (s: string) => s.slice(0, 16).replace('T', ' ');
-  return {
-    title: '待确认 · ' + plan.goal.goal,
-    bodyMarkdown: [
-      reason, '截止 ' + times(plan.deadline) + '（UTC+8）',
-      ...plan.slots.map((s, i) => (i + 1) + '. ' + times(s.start) + '–' + s.end.slice(11, 16) + ' ' + s.title + ' → ' + s.output),
-      '勿扰 ' + p.quietHours.start + '–' + p.quietHours.end + '，每日上限 ' + p.dailyCapMinutes + ' 分钟，缓冲 ' + p.bufferMinutes + ' 分钟。',
-      plan.goal.soft.length ? '偏好 · ' + plan.goal.soft.join('、') : '',
-      '仅创建以上日程。回复「确认 ' + id + '」或「拒绝 ' + id + '」，也可直接说明修改意见。',
-    ].filter(Boolean).join('\n'),
-    actions: ['confirm', 'reject'].map(actionType => ({
-      actionType, label: actionType === 'confirm' ? '确认安排' : '拒绝', taskId: id, stateVersion: version,
-    })),
-  };
-}
 
 function report(plan: Plan) {
   const statuses = {verified: '已回读', pending: '结果未决', waiting: '未执行', rejected: '日历已拒绝'};
@@ -53,7 +37,7 @@ function report(plan: Plan) {
 }
 
 export function createPlanningSession(deps: Dependencies) {
-  const {store, calendar, owner, messaging, now} = deps;
+  const {store, calendar, owner, now} = deps;
   const identity = createHash('sha256').update(JSON.stringify([owner, calendar.studyCalendarId])).digest('hex');
   const bound = store.getMeta('planning_binding');
   if (!owner || !calendar.studyCalendarId || (bound && bound !== identity)) throw new Error('Planning identity mismatch');
@@ -69,7 +53,7 @@ export function createPlanningSession(deps: Dependencies) {
   }
   const ctx = {store, calendar, now, log};
 
-  async function offer(goal: Goal, deadline: string, reason = ''): Promise<string | FeishuCardMessage> {
+  async function offer(goal: Goal, deadline: string, reason = ''): Promise<string | PlanningReply> {
     if (instant(deadline) <= now()) return expiredReply;
     const version = (store.latestPlan()?.version ?? 0) + 1;
     const base = store.getHardPreferences();
@@ -88,12 +72,12 @@ export function createPlanningSession(deps: Dependencies) {
     store.savePlan(plan);
     log({operation: 'offer', version, deadline, limits: preferences, slots: outcomes(plan),
       tasks: goal.tasks.map(({minutes, effort}) => ({minutes, effort}))});
-    return proposal(plan, reason);
+    return {kind: 'proposal', plan, reason};
   }
 
-  async function decide(event: FeishuInboundEvent): Promise<string | FeishuCardMessage> {
+  async function decide(input: PlanningInput): Promise<string | PlanningReply> {
     const current = store.latestPlan();
-    const text = event.text?.trim() ?? '';
+    const text = input.text?.trim() ?? '';
     const closeId = /^已核对\s+([a-f0-9]{12})$/.exec(text)?.[1];
     if (current?.status === 'writing' || current?.status === 'unresolved') {
       const requested = current.status === 'unresolved' && closeId === current.id;
@@ -115,20 +99,20 @@ export function createPlanningSession(deps: Dependencies) {
         log({operation: 'stop', version: current.version, outcome: 'expired'});
         return expiredReply;
       }
-      if (current.status === 'offered') return proposal(current, '');
+      if (current.status === 'offered') return {kind: 'proposal', plan: current, reason: ''};
       return current.status === 'invalid' ? '当前没有待确认提案。' : report(current);
     }
     const command = /^(确认|拒绝)\s+([a-f0-9]{12})$/.exec(text);
-    const action = event.action ?? (command && {
-      actionType: command[1] === '确认' ? 'confirm' : 'reject', taskId: command[2], stateVersion: current?.version,
+    const action = input.decision ?? (command && {
+      action: command[1] === '确认' ? 'confirm' : 'reject', proposalId: command[2], version: current?.version,
     });
     if (action) {
-      if (!current || current.id !== action.taskId || current.version !== action.stateVersion ||
-          current.status !== 'offered' || !['confirm', 'reject'].includes(action.actionType)) {
+      if (!current || current.id !== action.proposalId || current.version !== action.version ||
+          current.status !== 'offered' || !['confirm', 'reject'].includes(action.action)) {
         log({operation: 'stale', version: current?.version});
         return '此确认已失效或已处理。请回复「查看排期」核对当前状态。';
       }
-      if (action.actionType === 'confirm') {
+      if (action.action === 'confirm') {
         log({operation: 'confirm', version: current.version});
         const context=calendar.contextToken?.();
         if (current.contextToken?.tasks !== context?.tasks) {
@@ -207,26 +191,24 @@ export function createPlanningSession(deps: Dependencies) {
     return reply;
   }
 
-  async function processEvent(event: FeishuInboundEvent) {
-    if (event.senderId !== owner || !event.eventId || !store.recordInboundEventOnce(event.eventId)) return;
-    let response: string | FeishuCardMessage;
+  async function handle(input: PlanningInput) {
+    if (input.senderId !== owner || !input.eventId || !store.recordInboundEventOnce(input.eventId)) return;
+    let response: string | PlanningReply;
     try {
-      response = await decide(event);
+      response = await decide(input);
     } catch (error) {
       const outcome = error instanceof ZodError ? 'schema-' + error.issues[0].code :
         error instanceof SyntaxError ? 'invalid-json' : 'planning-failed';
       log({operation: 'error', outcome});
       response = '无法完成规划或核对。请查看日历，回复「查看排期」核对，或补充目标、截止时间和作息。';
     }
-    const key = randomUUID();
-    if (typeof response === 'string') await messaging.sendText(owner, response, key);
-    else await messaging.sendCard(owner, response, key);
+    await deps.respond(typeof response === 'string' ? {kind: 'text', text: response} : response);
   }
-  // One owner, one host lock and a shared queue for both transports.
+  // One owner, one host lock and a shared queue for every channel.
   let tail = Promise.resolve();
   return {
-    receive(event: FeishuInboundEvent) {
-      const result = tail.then(() => processEvent(event));
+    receive(input: PlanningInput) {
+      const result = tail.then(() => handle(input));
       tail = result.catch(() => {});
       return result;
     },

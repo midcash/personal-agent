@@ -54,7 +54,7 @@ test('REVIEW-03 REVIEW-01: a catch-up through tonight includes today in full and
 test.each([
   '联调实际花了 60 分钟，正常流程通了，异常处理还要半小时。脚本写完了，模拟面试是线下做的，也完成了。',
   '联调实际花了 60 分钟，异常处理还要半小时。脚本和线下面试都完成了。',
-])('REVIEW-02: several progress corrections in one reply, including offline completion', text => {
+])('REVIEW-02: several progress corrections in one reply, including offline completion: %s', text => {
   const result = parseProgress(text, tasks);
   expect(result?.question).toBeUndefined();
   expect(result?.changes).toMatchObject([

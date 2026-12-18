@@ -9,7 +9,7 @@ export const editDraft = (event:LocalEvent):Draft=>
   ({date:dateOf(event.start), start:hm(event.start), end:hm(event.end), event});
 export const progressLabels = {'unknown':'待确认','not-started':'未开始',partial:'部分完成',done:'已完成'};
 
-export function Modal({title,close,children}:{title:string; close:()=>void; children:ReactNode}) {
+function Modal({title,close,children}:{title:string; close:()=>void; children:ReactNode}) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(()=>{ref.current?.showModal()},[]);
   return <dialog ref={ref} onCancel={close} aria-label={title}>
@@ -46,7 +46,7 @@ function HistoryList({state,event}: {state:SessionState; event:LocalEvent}) {
   return <details className="event-history" onToggle={e=>{if (e.currentTarget.open && !rows) void load()}}>
     <summary><History size={14}/>修改历史 · {event.source==='user'?'手动创建':'Agent 创建'} · v{event.version}</summary>
     {error?'无法读取历史，请重试':!rows?'读取中…':rows.map(item=><div key={item.version}>
-      <b>v{item.version}　{item.title} {item.deleted?'（已删除）':''}</b>
+      <b>v{item.version}{'\u3000'}{item.title} {item.deleted?'（已删除）':''}</b>
       <div>{dateOf(item.start)} {hm(item.start)} – {hm(item.end)} · {item.locked?'锁定':'可移动'}{item.parallel?' · 允许并行':''}</div>
       <small>{item.taskId?(state.tasks.find(t=>t.id===item.taskId)?.title ?? '已关联'):'普通日程'} · 更新于 {short(item.updatedAt)} {hm(item.updatedAt)}</small>
     </div>)}
@@ -120,7 +120,7 @@ export function Trash({state,busy,mutate,close}:EditorProps & {close:(start?:str
     <p className="note">恢复后将重新检查与现有日程的时间重叠。</p>
     {state.calendar.deleted.map(event=><div key={event.id} className="row trash-item">
       <div className="column"><b className="cut">{event.title}</b>
-        <small>{dateOf(event.start)}　{hm(event.start)} – {hm(event.end)}</small></div>
+        <small>{dateOf(event.start)}{'\u3000'}{hm(event.start)} – {hm(event.end)}</small></div>
       <button className="action outline push" disabled={busy} onClick={()=>restore(event)}>恢复</button>
     </div>)}
     {error && <p role="alert" className="warn">{error}</p>}

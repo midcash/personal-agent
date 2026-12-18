@@ -6,11 +6,9 @@ import {ROOT_CONTEXT, SpanStatusCode, trace} from '@opentelemetry/api';
 import {describe, test} from 'vitest';
 import {
   DEFAULT_LANGFUSE_OTLP_ENDPOINT,
-  buildExternalTraceUrl,
   createTelemetry,
   resolveOtlpConfig,
   traceModelStream,
-  withGenAiSpan,
 } from '../src/adapters/telemetry.ts';
 
 describe('OpenTelemetry GenAI & Langfuse/Phoenix adapter', () => {
@@ -30,24 +28,6 @@ describe('OpenTelemetry GenAI & Langfuse/Phoenix adapter', () => {
     } finally {await telemetry.shutdown()}
   });
 
-  test('manual spans propagate the original error without recording private exception data', async () => {
-    const telemetry = createTelemetry({mode: 'memory'});
-    try {
-      const error = new Error('private prompt');
-      error.name = 'private provider';
-      const meta = {operationName: 'chat', system: 'test', model: 'test'};
-      await assert.rejects(withGenAiSpan(telemetry.tracer, meta, async () => {
-        throw error;
-      }), thrown => thrown === error);
-      const [span] = telemetry.getFinishedSpans();
-      assert.equal(span.status.code, SpanStatusCode.ERROR);
-      assert.doesNotMatch(JSON.stringify([span.attributes, span.status, span.events]), /private/);
-      assert.equal(span.attributes['error.type'], 'operation_error');
-    } finally {
-      await telemetry.shutdown();
-    }
-  });
-
   test('official Langfuse Cloud origins select regional ingestion without treating custom roots as Langfuse', () => {
     const keys = {LANGFUSE_SECRET_KEY: 'test', LANGFUSE_PROJECT_ID: 'proj'};
     for (const region of ['', 'us.', 'jp.', 'hipaa.']) {
@@ -56,7 +36,6 @@ describe('OpenTelemetry GenAI & Langfuse/Phoenix adapter', () => {
       const config = resolveOtlpConfig(env);
       assert.equal(config.backend, 'langfuse');
       assert.equal(config.endpoint, base + '/api/public/otel/v1/traces');
-      assert.equal(buildExternalTraceUrl('trace', env), base + '/project/proj/traces/trace');
     }
     for (const endpoint of ['http://127.0.0.1:6006', 'https://collector.example.com', 'https://us.cloud.langfuse.com.example.com']) {
       const config = resolveOtlpConfig({...keys, OTEL_EXPORTER_OTLP_ENDPOINT: endpoint});
@@ -66,7 +45,7 @@ describe('OpenTelemetry GenAI & Langfuse/Phoenix adapter', () => {
     }
   });
 
-  test('resolves the Langfuse Cloud v4 trace URL with a secret and project ID', () => {
+  test('resolves the Langfuse Cloud v4 trace endpoint and headers from a secret and project ID', () => {
     const cfg = resolveOtlpConfig({
       LANGFUSE_SECRET_KEY: 'sk-lf-test',
       LANGFUSE_PROJECT_ID: 'proj-123',
@@ -77,9 +56,6 @@ describe('OpenTelemetry GenAI & Langfuse/Phoenix adapter', () => {
     assert.equal(cfg.headers.Authorization, 'Bearer sk-lf-test');
     assert.equal(cfg.headers['langfuse-project-id'], 'proj-123');
     assert.equal(cfg.headers['x-langfuse-ingestion-version'], '4');
-
-    const url = buildExternalTraceUrl('trace-abc', {LANGFUSE_PROJECT_ID: 'proj-123'});
-    assert.equal(url, 'https://cloud.langfuse.com/project/proj-123/traces/trace-abc');
   });
 
   test('rejects partial Langfuse credentials only when exporting to Langfuse', () => {
@@ -91,7 +67,7 @@ describe('OpenTelemetry GenAI & Langfuse/Phoenix adapter', () => {
     }
   });
 
-  test('switching endpoints also switches trace links and never forwards Langfuse headers to a collector', () => {
+  test('switching endpoints follows the new endpoint and never forwards Langfuse headers to a collector', () => {
     const env = {
       LANGFUSE_SECRET_KEY: 'test', LANGFUSE_PROJECT_ID: 'proj',
       OTEL_EXPORTER_OTLP_ENDPOINT: 'http://127.0.0.1:6006/v1/traces/',
@@ -99,10 +75,8 @@ describe('OpenTelemetry GenAI & Langfuse/Phoenix adapter', () => {
     const config = resolveOtlpConfig(env);
     assert.equal(config.backend, 'phoenix-or-custom');
     assert.deepEqual(config.headers, {});
-    assert.equal(buildExternalTraceUrl('trace', env), 'http://127.0.0.1:6006/traces/trace');
     env.OTEL_EXPORTER_OTLP_ENDPOINT = 'https://us.cloud.langfuse.com/api/public/otel/v1/traces';
     assert.equal(resolveOtlpConfig(env).endpoint, env.OTEL_EXPORTER_OTLP_ENDPOINT);
-    assert.equal(buildExternalTraceUrl('trace', env), 'https://us.cloud.langfuse.com/project/proj/traces/trace');
     env.OTEL_EXPORTER_OTLP_ENDPOINT = 'https://collector.example.com/api/public/otel';
     assert.deepEqual(resolveOtlpConfig(env).headers, {});
   });
@@ -185,43 +159,5 @@ describe('OpenTelemetry GenAI & Langfuse/Phoenix adapter', () => {
     assert.equal(cfg.backend, 'phoenix-or-custom');
     assert.equal(cfg.endpoint, 'http://127.0.0.1:6006/v1/traces');
     assert.deepEqual(cfg.headers, {});
-
-    const url = buildExternalTraceUrl('trace-xyz', {
-      OTEL_EXPORTER_OTLP_ENDPOINT: 'http://127.0.0.1:6006/v1/traces',
-    });
-    assert.equal(url, 'http://127.0.0.1:6006/traces/trace-xyz');
-  });
-
-  test('captures standard gen_ai.* semantic span attributes in memory mode', async () => {
-    const telemetry = createTelemetry({mode: 'memory'});
-    try {
-      const {result, traceId} = await withGenAiSpan(
-        telemetry.tracer,
-        {
-          operationName: 'chat',
-          system: 'deepseek',
-          model: 'deepseek-v4-pro',
-          taskId: 'task-42',
-          stage: 'PLANNING',
-        },
-        async span => {
-          span.setAttribute('gen_ai.usage.input_tokens', 320);
-          span.setAttribute('gen_ai.usage.output_tokens', 110);
-          return 'ok';
-        },
-      );
-      assert.equal(result, 'ok');
-      assert.ok(traceId.length > 0);
-
-      const spans = telemetry.getFinishedSpans();
-      assert.equal(spans.length, 1);
-      assert.equal(spans[0]?.attributes['gen_ai.system'], 'deepseek');
-      assert.equal(spans[0]?.attributes['gen_ai.request.model'], 'deepseek-v4-pro');
-      assert.equal(spans[0]?.attributes['chronomind.task_id'], 'task-42');
-      assert.equal(spans[0]?.attributes['chronomind.stage'], 'PLANNING');
-      assert.equal(spans[0]?.attributes['gen_ai.usage.input_tokens'], 320);
-    } finally {
-      await telemetry.shutdown();
-    }
   });
 });

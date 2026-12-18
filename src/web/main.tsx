@@ -1,4 +1,4 @@
-import {useEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type SetStateAction} from 'react';
+import {useEffect, useEffectEvent, useMemo, useRef, useState, type CSSProperties, type Dispatch, type SetStateAction} from 'react';
 import {createRoot} from 'react-dom/client';
 import {ArrowUp, Box, ChevronDown, ChevronRight, Clock, PanelLeft, PanelRight, Plus, Settings, Sparkles} from 'lucide-react';
 import type {ModelMode, Proposal, SessionState, Summary} from '../core/console-contracts.ts';
@@ -58,13 +58,15 @@ function duration(plan:Proposal) {
   return [minutes>=60 ? Math.floor(minutes/60)+' 小时' : '', minutes%60 ? minutes%60+' 分钟' : ''].filter(Boolean).join(' ');
 }
 
-function planIntro(plan:Proposal, reply:string) {
+// A replacement proposal explains why. A first offer summarizes the plan.
+function planIntro(plan:Proposal, reason:string) {
+  if (reason) return reason;
   const first = plan.slots[0], last = plan.slots.at(-1)!;
   const end = weekday(last.end)+' '+hm(last.end);
   const due = short(plan.deadline)+' '+hm(plan.deadline);
   const summary = plan.slots.length===1 ? '已为「'+first.title+'」预留 '+duration(plan)+'。' :
     '先安排「'+first.title+'」，最后是「'+last.title+'」。预计'+end+'完成。';
-  return reply.startsWith('截止 ')?summary+'截止时间是 '+due+'。':reply;
+  return summary+'截止时间是 '+due+'。';
 }
 
 function ProposalCard({plan, busy, mutate, focus}: {
@@ -75,7 +77,7 @@ function ProposalCard({plan, busy, mutate, focus}: {
   }
   if (plan.status==='invalid') return <details className="history">
     <summary>提案 v{plan.version} · 已失效</summary>
-    {plan.slots.map(t=><div key={t.start}>{short(t.start)} {hm(t.start)}　{t.title}</div>)}</details>;
+    {plan.slots.map(t=><div key={t.start}>{short(t.start)} {hm(t.start)}{'\u3000'}{t.title}</div>)}</details>;
   const waiting = plan.status==='offered';
   return <section className="proposal">
     <details className="plan-detail">
@@ -89,7 +91,7 @@ function ProposalCard({plan, busy, mutate, focus}: {
     </details>
     {plan.slots.map(t=><button key={t.start} onClick={()=>focus({start:t.start,title:t.title})}
       title={short(t.start)+' '+t.title+' → '+t.output} className={'task '+(t.conflict?'red':t.status==='verified'?'blue':waiting?'green':t.status==='pending'?'yellow':'grey')}>
-      <span className="cut">{t.title}</span><time>{weekday(t.start)}　{hm(t.start)} – {hm(t.end)}</time>
+      <span className="cut">{t.title}</span><time>{weekday(t.start)}{'\u3000'}{hm(t.start)} – {hm(t.end)}</time>
     </button>)}
     <footer className="row"><small>{waiting?'仅预览，尚未写入':status[plan.status]}</small>
       {waiting && <><button disabled={busy} className="action outline" onClick={()=>decide('reject')}>拒绝</button>
@@ -106,9 +108,10 @@ function App() {
   const [drafts,setDrafts] = useState<Record<string,string>>({});
   const [settings,setSettings] = useState(false);
   const [error,setError] = useState('');
-  const [busy,setBusy] = useState(false);
+  // The workbench opens a session on mount. Start busy so the first frame never shows the failure page.
+  const [busy,setBusy] = useState(true);
+  const locked = useRef(true);
   const offline = useSessionUpdates(state,setState,busy);
-  const locked = useRef(false);
   const [railHidden,setRailHidden] = useState(localStorage.getItem('rail')==='closed');
   const [drawerClosed,setDrawerClosed] = useState(true);
   const [screen,setScreen] = useState({width:innerWidth,height:innerHeight});
@@ -158,6 +161,10 @@ function App() {
     if (locked.current) return;
     locked.current=true;
     setError(''); setBusy(true);
+    return settle(task,onError);
+  }
+  // Run a task that already holds the lock, then release it.
+  async function settle(task: ()=>Promise<SessionState>, onError:(message:string)=>void = setError) {
     try {
       const value = await task();
       accept(value);
@@ -175,14 +182,16 @@ function App() {
       setOther(false);setFocus(null);
     }
   }
+  // The initial state already holds the lock for this first load.
+  const openInitial = useEffectEvent(()=>settle(async()=>{
+    const [items,config] = await Promise.all([request<Summary[]>('/sessions'),request<{real:boolean;development:boolean}>('/models')]);
+    setReal(config.real);setList(items);
+    const id = (config.development && items.find(s=>s.id===sessionStorage.getItem('session'))?.id) || items[0]?.id;
+    if (!config.development && !id) throw new Error('个人会话暂不可用，请检查服务配置。');
+    return id?request('/sessions/'+id):request('/sessions',{model:'mock',scenario:'CAL-01'});
+  }));
   useEffect(()=>{
-    void transact(async()=>{
-      const [items,config] = await Promise.all([request<Summary[]>('/sessions'),request<{real:boolean;development:boolean}>('/models')]);
-      setReal(config.real);setList(items);
-      const id = (config.development && items.find(s=>s.id===sessionStorage.getItem('session'))?.id) || items[0]?.id;
-      if (!config.development && !id) throw new Error('个人会话暂不可用，请检查服务配置。');
-      return id?request('/sessions/'+id):request('/sessions',{model:'mock',scenario:'CAL-01'});
-    });
+    void openInitial();
     const resize = ()=>{
       setScreen({width:innerWidth,height:innerHeight});
       if(innerWidth>980)setDrawerClosed(true);
@@ -202,11 +211,13 @@ function App() {
   useEffect(()=>{
     if(log.current) log.current.scrollTop=state?.messages.length===1 ? 0 : log.current.scrollHeight;
   },[state?.messages.length,currentId,settings]);
+  // Keep a startup error on the failure page. Clear later errors after five seconds.
+  const loaded = state !== undefined;
   useEffect(()=>{
-    if (!error || !state) return;
+    if (!error || !loaded) return;
     const handle = setTimeout(()=>setError(''),5000);
     return ()=>clearTimeout(handle);
-  },[error]);
+  },[error,loaded]);
   if (!state) return <div className="blank"><Mark size={34}/>{busy?'正在打开工作台…':'无法打开工作台'}
     {error && <p>{error}</p>}{!busy && <button onClick={()=>location.reload()}>重新加载</button>}</div>;
   function locate(t: Focus) {setFocus(t);setOther(true);hidePanel(false)}
@@ -299,7 +310,7 @@ function App() {
                 {m.at && <small>{short(m.at)} {hm(m.at)}</small>}</div>
                 {dev && !m.kind && <details className="trace"><summary><Sparkles size={14}/>{p?'已完成规划 · '+p.slots.length+' 项任务':m.verified?'已核对 '+m.verified+' 项':'执行摘要'} · {state.scenario&&i===0?'示例':m.elapsedMs+' ms'} <ChevronRight size={13}/></summary>
                   <div className="trace-line">{state.scenario?state.scenario+' · ':''}{m.model||'本地处理'} · {m.elapsedMs} ms · 创建请求 {m.writes} 次 · 已核对 {m.verified} 项</div></details>}
-                {m.text && <p className={m.kind==='review'?'review-text':m.kind==='progress'?'progress-text':''}>
+                {(p||m.text) && <p className={m.kind==='review'?'review-text':m.kind==='progress'?'progress-text':''}>
                   {p?planIntro(p,m.text):m.text}</p>}
                 {m.kind==='overlap' && !m.resolved && <div className="row overlap-actions">
                   <button className="outline action" disabled={busy} onClick={()=>mutate('/overlap',{runId:m.runId,choice:'keep'})}>暂时不用</button>

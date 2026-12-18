@@ -44,7 +44,7 @@ export function Tasks(props:EditorProps) {
             </div>
             {!!events.length && <div className="row wrap task-events">{events.map(event=>
               <button key={event.id} title={event.title} onClick={()=>setDraft(editDraft(event))}>
-                {short(event.start)}　{hm(event.start)}–{hm(event.end)}
+                {short(event.start)}{'\u3000'}{hm(event.start)}–{hm(event.end)}
               </button>)}</div>}
           </div>
         </article>;

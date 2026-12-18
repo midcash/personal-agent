@@ -57,11 +57,13 @@ test('Console rejects foreign origins, unconfigured models, invalid input and no
 test('CAL-03: manual calendar event invalidates v1, no writes until v2 is confirmed', async () => {
   const {app, send, message, decide} = fixture();
   const state = await message(await send(), '后天 18:00 前准备演示');
+  expect(state.messages.at(-1)).toMatchObject({proposal: state.plans[0].id, text: ''});
   const {start, end} = state.plans[0].slots[0];
   const blocked = await send('/'+state.id+'/calendar/events', {start, end, title: '会议', requestId: randomUUID()});
   expect(blocked.plans[0].slots[0].conflict).toBe(true);
   const next = await decide(state);
   expect(next.plans.map(p=>p.status)).toEqual(['invalid','offered']);
+  expect(next.messages.at(-1)).toMatchObject({proposal: next.plans[1].id, text: expect.stringContaining('失效')});
   expect(next.calendar.study).toHaveLength(0);
   expect((await decide(state)).calendar.study).toHaveLength(0);
   const done = await decide(next);

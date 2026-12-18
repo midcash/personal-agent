@@ -6,7 +6,7 @@ import {SpanStatusCode} from '@opentelemetry/api';
 import {loadEnv} from '../src/core/env.ts';
 import {startChronoMindHost} from '../src/runtime/host.ts';
 
-// Opt-in only. Use the host's registered providers, without tools, history or remote tracing.
+// Opt-in only. Use the host's registered providers, without history or remote tracing. The host registers no tools.
 loadEnv();
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-real-'));
 try {
@@ -32,7 +32,7 @@ try {
       assert.equal(spans[0].attributes['gen_ai.usage.output_tokens'], reply.usage.output);
       assert.ok(reply.usage.output > 0);
     }
-    assert.deepEqual(host.counts, {model: ids.size, tool: 0});
+    assert.deepEqual(host.counts, {model: ids.size});
   } finally {
     await host.close();
   }

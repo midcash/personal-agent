@@ -1,0 +1,72 @@
+{
+  "modules": {
+    "src/core/adjustment-rules.ts": {
+      "deferred": {
+        "compatibleParallel": "按中文活动正则判定能否并行。PR B 改为模型给受限类别、服务端硬矩阵校验后重新分类。",
+        "fitsAdjustment": "调整写前复核。确定性规则，纳入 PR B 确定性底座属性测试审计。"
+      }
+    },
+    "src/core/calendar-time.ts": {
+      "property": ["nowInDefaultZone", "instant", "range", "zonedClock", "addDays", "resolveWhen"],
+      "exempt": {
+        "DEFAULT_TIME_ZONE": "固定时区常量。",
+        "currentTimeMs": "只读取真实时钟。依赖时刻的规则都接受时间参数，并在属性测试中固定。"
+      }
+    },
+    "src/core/documents.ts": {
+      "exempt": {
+        "AlarmFired": "Harness 日志条目声明，没有独立规则。"
+      }
+    },
+    "src/core/env.ts": {
+      "property": ["parseHostOptions", "loadEnv"],
+      "exempt": {
+        "ALLOWED_ENV_KEYS": "允许键常量，由 loadEnv 的属性测试检查其约束。"
+      }
+    },
+    "src/core/planning-preferences.ts": {
+      "property": ["PlanConstraints"],
+      "deferred": {
+        "durationMinutes": "PR A 时长解析，PR B 导出给调整复用。数值换算规则纳入 PR B 确定性底座属性测试审计。",
+        "deadlineClocks": "PR A 中文时刻正则。按拍板 2 本轮不改，PR B 受限模型抽取稳定后再决定是否统一。",
+        "reviewPreferences": "PR A 偏好正则复核。按拍板 2 本轮不改，PR B 受限模型抽取稳定后再决定是否统一。"
+      }
+    },
+    "src/core/planning.ts": {
+      "property": ["needsClarification", "planPreferences"],
+      "exempt": {
+        "IntentSchema": "模型输出结构声明。数值约束复用已属性测试的 PlanConstraints。"
+      },
+      "deferred": {
+        "availability": "排期与写前复核共用的可用时段判定。确定性规则，纳入 PR B 确定性底座属性测试审计。",
+        "reviewGoal": "依赖中文日期与偏好正则。按拍板 2 与 PR B 的受限模型抽取一起处理。",
+        "resolveDeadline": "确定性截止时间计算，纳入 PR B 确定性底座属性测试审计。",
+        "revisedDeadline": "确定性截止时间修订，纳入 PR B 确定性底座属性测试审计。",
+        "planWindow": "确定性排期窗口，纳入 PR B 确定性底座属性测试审计。",
+        "schedule": "确定性排期，纳入 PR B 确定性底座属性测试审计。",
+        "stillFits": "确定性写前复核，纳入 PR B 确定性底座属性测试审计。"
+      }
+    },
+    "src/core/replanning.ts": {
+      "deferred": {
+        "shiftDay": "按中文正则解析改期请求。PR B 受限模型抽取替换后重新分类。",
+        "parallel": "按中文正则解析并行请求。PR B 受限模型抽取替换后重新分类。",
+        "handleOverlap": "重叠日程的确定性调整建议。确定性规则，纳入 PR B 确定性底座属性测试审计。",
+        "continueTomorrow": "未完成任务的确定性续排建议。确定性规则，纳入 PR B 确定性底座属性测试审计。"
+      }
+    },
+    "src/core/schemas.ts": {
+      "property": ["TimeWindowSchema", "HardPreferencesSchema"],
+      "exempt": {
+        "DEFAULT_HARD_PREFERENCES": "默认值常量，加载时经 HardPreferencesSchema 校验。",
+        "SoftStyleMemorySchema": "结构声明，没有数值或时间窗口规则。",
+        "CalendarEventSchema": "结构声明。起止时间规则委托给已属性测试的 range。"
+      }
+    },
+    "src/core/task-reference.ts": {
+      "deferred": {
+        "shortNames": "中文分词与同义词匹配任务名。PR B 受限模型抽取稳定后决定保留或移除。"
+      }
+    }
+  }
+}

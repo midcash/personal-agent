@@ -8,7 +8,6 @@ export const ALLOWED_ENV_KEYS = new Set([
   'DEEPSEEK_FAST_MODEL',
   'DEEPSEEK_STRONG_MODEL',
   'DEEPSEEK_BASE_URL',
-  'TAVILY_API_KEY',
   'OTEL_EXPORTER_OTLP_ENDPOINT',
   'LANGFUSE_SECRET_KEY',
   'LANGFUSE_PROJECT_ID',
@@ -19,21 +18,9 @@ export const ALLOWED_ENV_KEYS = new Set([
   'FEISHU_STUDY_CALENDAR_ID',
 ]);
 
-export function feishuConfig(env: Record<string, string | undefined>) {
-  const calendarId = env.FEISHU_CALENDAR_ID || env.FEISHU_STUDY_CALENDAR_ID;
-  if (env.FEISHU_STUDY_CALENDAR_ID && calendarId !== env.FEISHU_STUDY_CALENDAR_ID) {
-    throw new Error('Conflicting Feishu calendars');
-  }
-  return z.object({
-    appId: z.string().trim().min(1), appSecret: z.string().trim().min(1),
-    owner: z.string().regex(/^ou_[\w-]+$/), calendarId: z.string().regex(/^[\w.@-]+$/),
-  }).parse({appId: env.FEISHU_APP_ID, appSecret: env.FEISHU_APP_SECRET, owner: env.FEISHU_OWNER_OPEN_ID, calendarId});
-}
+const HostModeSchema = z.enum(['offline', 'deepseek'], {error: 'mode must be offline or deepseek'});
 
-export const HostModeSchema = z.enum(['offline', 'deepseek'], {error: 'mode must be offline or deepseek'});
-export type HostMode = z.infer<typeof HostModeSchema>;
-
-export const HostOptionsSchema = z.object({
+const HostOptionsSchema = z.object({
   mode: HostModeSchema,
   data: z.string().refine(value => value.trim().length > 0, 'Invalid data directory').optional(),
   port: z.number().int().min(0).max(65535),
@@ -62,7 +49,7 @@ export function parseHostOptions(argv: readonly string[] = process.argv.slice(2)
       error.code === 'ERR_PARSE_ARGS_INVALID_OPTION_VALUE' &&
       error.message.startsWith("Option '--port' argument is ambiguous.")
     ) {
-      throw new Error('Invalid port');
+      throw new Error('Invalid port', {cause: error});
     }
     throw error;
   }

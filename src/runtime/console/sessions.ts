@@ -10,9 +10,9 @@ import {planningFixture} from '../../adapters/console-model.ts';
 import {instant, nowInDefaultZone} from '../../core/calendar-time.ts';
 import type {CalendarChange, Decision, Exchange, ModelMode, SessionState, Summary} from '../../core/console-contracts.ts';
 import type {Replay} from '../../core/planning.ts';
-import type {FeishuInboundEvent, FeishuCardMessage, FeishuMessagingPort} from '../../core/ports.ts';
+import type {PlanningInput, PlanningReply} from '../../core/planning-channel.ts';
 import {createPlanningSession} from '../../control-plane/planning-session.ts';
-import {startChronoMindHost, type ChronoMindHost} from '../host.ts';
+import {startChronoMindHost} from '../host.ts';
 
 export type Settings = {
   env: Record<string, string | undefined>;
@@ -38,11 +38,7 @@ export async function openSession(profile: Profile, settings: Settings, data: st
   const now = () => nowInDefaultZone(clock());
   const owner = 'console';
   // The per-session queue permits one reply at a time. Only the journal retains history.
-  let response: {card?:FeishuCardMessage; text?:string}|undefined;
-  const messaging:Pick<FeishuMessagingPort,'sendText'|'sendCard'> = {
-    async sendText(_owner,text,messageId) { response={text}; return {messageId}; },
-    async sendCard(_owner,card,messageId) { response={card}; return {messageId}; },
-  };
+  let answer: PlanningReply | undefined;
   let current: {runId: string; entries: Replay[]; span: Span} | undefined;
   const cleanup: Array<() => void | Promise<void>> = [];
   const release = async () => {
@@ -67,7 +63,8 @@ export async function openSession(profile: Profile, settings: Settings, data: st
     const journal = openJournal(data);
     cleanup.push(journal.close);
     const session = createPlanningSession({
-      ...host, owner, messaging, onReplay,
+      ...host, owner, onReplay,
+      async respond(reply) { answer = reply; },
       calendar: {...simulator.port, contextToken: () => ({
         tasks: createHash('sha256').update(JSON.stringify(simulator.tasks().map(t => [t.id, t.version]))).digest('hex'),
         soft: createHash('sha256').update(JSON.stringify(host.store.getSoftStyleMemory().notes)).digest('hex'),
@@ -194,12 +191,10 @@ export async function openSession(profile: Profile, settings: Settings, data: st
 
   async function deliver(input: string | Decision, eventId: string) {
     const model = profile.model;
-    const meta = {eventId, receivedAt: now(), senderId: owner};
-    const event: FeishuInboundEvent = typeof input === 'string'
-      ? {...meta, kind: 'text_message', text: input}
-      : {...meta, kind: 'card_action', action: {
-          actionType: input.action, taskId: input.proposalId, stateVersion: input.version,
-        }};
+    const at = now();
+    const event: PlanningInput = typeof input === 'string'
+      ? {eventId, senderId: owner, kind: 'text', text: input}
+      : {eventId, senderId: owner, kind: 'decision', decision: input};
     const runId = randomUUID();
     const entries: Replay[] = [];
     const span = host.telemetry.tracer.startSpan('console.' + event.kind, {
@@ -208,7 +203,6 @@ export async function openSession(profile: Profile, settings: Settings, data: st
     const traceId = span.spanContext().traceId;
     const offset = replayCount;
     current = {runId, entries, span};
-    response = undefined;
     const start = performance.now();
     settings.log({sessionId: id, runId, traceId, operation: event.kind, model});
     try {
@@ -229,12 +223,12 @@ export async function openSession(profile: Profile, settings: Settings, data: st
         }
         if (!local) await session.receive(event);
       }
-      const reply = response as {card?:FeishuCardMessage; text?:string}|undefined;
+      const reply = answer;
       const plan = store.latestPlan();
       const result: Exchange = {
-        runId, at: meta.receivedAt, user: typeof input === 'string' ? input : (input.action === 'confirm' ? '确认' : '拒绝') + '安排 v' + input.version,
-        text: reply?.text ?? (reply?.card ? reply.card.bodyMarkdown.split('\n')[0] : ''),
-        proposal: reply?.card?.actions?.[0]?.taskId, elapsedMs: Math.round(performance.now() - start),
+        runId, at, user: typeof input === 'string' ? input : (input.action === 'confirm' ? '确认' : '拒绝') + '安排 v' + input.version,
+        text: reply?.kind === 'proposal' ? reply.reason : reply?.text ?? '',
+        proposal: reply?.kind === 'proposal' ? reply.plan.id : undefined, elapsedMs: Math.round(performance.now() - start),
         writes: entries.filter(r => r.operation === 'create').length,
         verified: entries.filter(r => r.operation === 'readback' && r.outcome === 'verified').length,
         model: entries.find(r => r.usage)?.usage?.model,
@@ -260,6 +254,7 @@ export async function openSession(profile: Profile, settings: Settings, data: st
       span.setStatus({code:SpanStatusCode.ERROR});
       throw error;
     } finally {
+      answer = undefined;
       span.end();
       host.telemetry.resetMemorySpans();
       current = undefined;

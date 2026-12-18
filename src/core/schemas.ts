@@ -29,8 +29,6 @@ export const TimeWindowSchema = z
   })
   .refine(w => w.start !== w.end, {message: 'Window start and end must differ'});
 
-export type TimeWindow = z.infer<typeof TimeWindowSchema>;
-
 /** Deterministic hard preferences strictly enforced by pre-filter and Policy Guard. */
 export const HardPreferencesSchema = z
   .object({
@@ -71,20 +69,6 @@ export const SoftStyleMemorySchema = z.object({
 
 export type SoftStyleMemory = z.infer<typeof SoftStyleMemorySchema>;
 
-/** Behavioral reflection proposal requiring explicit HITL confirmation before mutating preferences. */
-export const PreferenceProposalSchema = z.object({
-  id: z.string().min(1),
-  kind: z.enum(['hard_preference', 'soft_style']),
-  rationale: z.string().min(1),
-  evidenceCount: z.number().int().min(1),
-  patch: z.record(z.string(), z.unknown()),
-  status: z.enum(['pending', 'accepted', 'rejected']),
-  createdAt: InstantSchema,
-  resolvedAt: InstantSchema.optional(),
-});
-
-export type PreferenceProposal = z.infer<typeof PreferenceProposalSchema>;
-
 export const CalendarEventSchema = z.object({
   id: z.string().min(1),
   calendarId: z.string().min(1),
@@ -102,13 +86,3 @@ export const CalendarEventSchema = z.object({
 });
 
 export type CalendarEvent = z.infer<typeof CalendarEventSchema>;
-
-export const SearchHitSchema = z.object({
-  title: z.string().min(1),
-  url: z.string().url(),
-  snippet: z.string(),
-  source: z.string().min(1),
-  score: z.number().min(0).max(1).optional(),
-});
-
-export type SearchHit = z.infer<typeof SearchHitSchema>;

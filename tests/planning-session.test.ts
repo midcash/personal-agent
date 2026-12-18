@@ -8,9 +8,9 @@ import {onTestFinished, test, expect, vi} from 'vitest';
 import {fauxAssistantMessage} from '@earendil-works/pi-ai/providers/faux';
 import {startChronoMindHost} from '../src/runtime/host.ts';
 import {createPlanningSession} from '../src/control-plane/planning-session.ts';
-import {MockFeishuMessagingAdapter} from '../src/adapters/mocks.ts';
 import {DEFAULT_HARD_PREFERENCES, type CalendarEvent} from '../src/core/schemas.ts';
-import type {CreateStudyEventInput, FeishuInboundEvent, PlanningCalendar} from '../src/core/ports.ts';
+import type {PlanningInput, PlanningReply} from '../src/core/planning-channel.ts';
+import type {CreateStudyEventInput, PlanningCalendar} from '../src/core/ports.ts';
 import type {Goal, Plan} from '../src/core/planning.ts';
 import {instant, range} from '../src/core/calendar-time.ts';
 
@@ -21,12 +21,10 @@ const goal: Goal = {kind: 'plan', goal: '演示', day: '明天', time: '18:00', 
     {title: '模拟调用', minutes: 30, output: '可运行脚本', effort: 'deep'},
   ]};
 const input = '明天 18:00 前准备演示，先看术语表';
-const text = (text: string, senderId = 'owner'): FeishuInboundEvent => (
-  {kind: 'text_message', senderId, receivedAt: now, eventId: randomUUID(), text}
-);
-const confirm = (plan: Plan): FeishuInboundEvent => ({
-  kind: 'card_action', senderId: 'owner', receivedAt: now, eventId: randomUUID(),
-  action: {actionType: 'confirm', taskId: plan.id, stateVersion: plan.version},
+const text = (text: string, senderId = 'owner'): PlanningInput => ({kind: 'text', senderId, eventId: randomUUID(), text});
+const confirm = (plan: Plan): PlanningInput => ({
+  kind: 'decision', senderId: 'owner', eventId: randomUUID(),
+  decision: {action: 'confirm', proposalId: plan.id, version: plan.version},
 });
 
 async function fixture(responses: unknown[] = []) {
@@ -61,7 +59,8 @@ async function fixture(responses: unknown[] = []) {
       return {id};
     },
   };
-  const messaging = new MockFeishuMessagingAdapter();
+  const replies: PlanningReply[] = [];
+  const respond = async (reply: PlanningReply) => { replies.push(reply); };
   const open = (nowFile = now) => startChronoMindHost({data, mode: 'offline', port: 0, nowFile}, {
     telemetryMode: 'memory', modelOptions: {offlineResponse: () => fauxAssistantMessage(JSON.stringify(responses.shift() ?? goal))},
   });
@@ -70,13 +69,16 @@ async function fixture(responses: unknown[] = []) {
     await host.close();
     fs.rmSync(data, {recursive: true, force: true});
   });
-  const connect = () => createPlanningSession({...host, owner: 'owner', calendar, messaging});
+  const connect = () => createPlanningSession({...host, owner: 'owner', calendar, respond});
   let session = connect();
   return {
-    get host() { return host; }, busy, writes, faults, read, reads, messaging, calendar,
+    get host() { return host; }, busy, writes, faults, read, reads, replies, respond, calendar,
     latest: () => host.store.latestPlan()!,
-    send: (e: FeishuInboundEvent) => session.receive(e),
-    last: () => messaging.sent.at(-1)?.text,
+    send: (input: PlanningInput) => session.receive(input),
+    last() {
+      const reply = replies.at(-1);
+      return reply?.kind === 'text' ? reply.text : undefined;
+    },
     async restart(nowFile = now) {
       await host.close();
       host = await open(nowFile);
@@ -94,10 +96,10 @@ test('GOAL-01 PREF-01 CAL-01 REC-01 two real Harness turns, zero writes before t
   await f.send(inbound);
   await f.send(inbound);
   const plan = f.latest();
-  const card = f.messaging.sent.at(-1)?.card;
-  expect(card?.bodyMarkdown).toContain('接口术语表');
-  expect(card?.bodyMarkdown).toContain('可运行脚本');
-  expect(f.host.counts).toEqual({model: 2, tool: 0});
+  expect(f.replies).toHaveLength(2);
+  expect(f.replies.at(-1)).toEqual({kind: 'proposal', plan, reason: ''});
+  expect(plan.slots.map(s => s.output)).toEqual(['接口术语表', '可运行脚本']);
+  expect(f.host.counts).toEqual({model: 2});
   expect(f.host.telemetry.getFinishedSpans()).toHaveLength(2);
   await f.send(text('确认'));
   await f.send(text('确认 ' + plan.id, 'stranger'));
@@ -135,6 +137,7 @@ test('CAL-03 REC-03 new primary conflict invalidates old text and button after r
   await f.send(confirm(first));
   const second = f.latest();
   expect(second.version).toBe(first.version + 1);
+  expect(f.replies.at(-1)).toMatchObject({kind: 'proposal', plan: {id: second.id}, reason: expect.stringContaining('失效')});
   expect(second.slots[0].start).not.toBe(first.slots[0].start);
   await f.restart();
   await f.send(text('确认 ' + first.id));
@@ -289,9 +292,9 @@ test('AUTH-01 AUTH-03 reject model authority, other owners and cross-calendar re
   await f.send(text(input));
   expect(f.latest()).toBeUndefined();
   expect(f.writes).toHaveLength(0);
-  expect(() => createPlanningSession({...f.host, owner: 'other', calendar: f.calendar, messaging: f.messaging})).toThrow();
+  expect(() => createPlanningSession({...f.host, owner: 'other', calendar: f.calendar, respond: f.respond})).toThrow();
   const calendar = {...f.calendar, studyCalendarId: 'other-calendar'};
-  expect(() => createPlanningSession({...f.host, owner: 'owner', calendar, messaging: f.messaging}))
+  expect(() => createPlanningSession({...f.host, owner: 'owner', calendar, respond: f.respond}))
     .toThrow('Planning identity mismatch');
 });
 
@@ -316,7 +319,7 @@ test('PREF-01 explicit per-goal limits are shown, applied and preserved across u
   await f.send(text(input + '，22:00 到 11:00 勿扰'));
   const first = f.latest();
   expect(first.slots[0].start).toContain('T11:00');
-  expect(f.messaging.sent.at(-1)?.card?.bodyMarkdown).toContain('22:00–11:00');
+  expect(f.replies.at(-1)).toMatchObject({kind: 'proposal', plan: {preferences: {quietHours: {start: '22:00', end: '11:00'}}}});
   f.host.store.saveHardPreferences({...DEFAULT_HARD_PREFERENCES, dailyCapMinutes: 90});
   await f.send(confirm(first));
   expect(f.latest().slots[0].start).toContain('T11:00');
@@ -534,7 +537,6 @@ test('planning provider sends bounded JSON requests without calendar tools or ra
     env: {DEEPSEEK_API_KEY: 'synthetic', DEEPSEEK_BASE_URL: 'http://127.0.0.1:' + addr.port},
   });
   try {
-    const messaging = new MockFeishuMessagingAdapter();
     const calendar: PlanningCalendar = {
       studyCalendarId: 'dedicated',
       async listPrimaryBusy() { return []; },
@@ -542,7 +544,7 @@ test('planning provider sends bounded JSON requests without calendar tools or ra
         start: '2026-12-14T11:00:00+08:00', end: '2026-12-14T12:00:00+08:00', timeZone: 'Etc/GMT-8'}]; },
       async createStudyEvent() { throw new Error('unexpected write'); },
     };
-    await createPlanningSession({...host, messaging, calendar, owner: 'owner'}).receive(text(input));
+    await createPlanningSession({...host, respond: async () => {}, calendar, owner: 'owner'}).receive(text(input));
     expect(requests).toHaveLength(1);
     expect(requests[0]).toMatchObject({response_format: {type: 'json_object'}, temperature: 0, max_tokens: 900});
     expect(requests[0].tools ?? []).toEqual([]);

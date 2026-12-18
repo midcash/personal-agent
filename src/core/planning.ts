@@ -25,7 +25,7 @@ export const IntentSchema = z.discriminatedUnion('kind', [
     tasks: z.array(taskSchema).min(1).max(8),
   }),
 ]);
-export type Intent = z.infer<typeof IntentSchema>;
+type Intent = z.infer<typeof IntentSchema>;
 export type Goal = Extract<Intent, {kind: 'plan'}>;
 export type Slot = Goal['tasks'][number] & BusyInterval & {
   key: string;

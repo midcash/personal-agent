@@ -45,7 +45,7 @@ test('REC-05: daily alarm survives restart and simultaneous ticks publish once, 
   const deliveries = (await Promise.all([restored.tick(), restored.tick()])).flat();
   expect(deliveries).toHaveLength(1);
   expect(deliveries[0]).toMatchObject({kind:'review', at:'2026-12-31T22:00:00.000+08:00'});
-  expect(f.host.counts).toEqual({model:0, tool:0});
+  expect(f.host.counts).toEqual({model:0});
   const after = await f.restart('2027-01-01T08:00');
   expect(after.messages()).toEqual(deliveries);
   expect(after.nextDue()).toBe(stamp('2027-01-01T22:00'));
