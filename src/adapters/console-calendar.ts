@@ -1,7 +1,7 @@
-import {CalendarError, openLocalCalendar} from './local-calendar.ts';
+import {openLocalCalendar} from './local-calendar.ts';
+import {CalendarError, type ReplanningCalendar} from '../core/calendar-port.ts';
 import type {PlanningCalendar} from '../core/ports.ts';
 import type {Fault} from '../core/console-contracts.ts';
-export {CalendarError} from './local-calendar.ts';
 
 // Diagnostics read the underlying adapter. Only the agent experiences injected faults.
 export function consoleCalendar(dataDir: string, now: () => number) {
@@ -37,21 +37,25 @@ export function consoleCalendar(dataDir: string, now: () => number) {
       return event;
     },
   };
-  return {
-    actual: actual.fixtures, port, change: actual.change, saveTask: actual.saveTask, move: actual.move,
-    history: actual.history, agenda: actual.agenda, tasks: actual.tasks, close: actual.close,
+  // A separate object, so the replanning agent cannot reach owner edits, deletion or locks.
+  const agent: ReplanningCalendar = {
+    agenda: actual.agenda, tasks: actual.tasks, history: actual.history,
     saveProgress: actual.saveProgress, findAdjustment: actual.findAdjustment,
-    applyAdjustment(...args: Parameters<typeof actual.applyAdjustment>) {
+    applyAdjustment(...args) {
       const armed = takeFault();
       if (armed === 'reject') throw new CalendarError('日历拒绝了本次调整');
       const ids = actual.applyAdjustment(...args);
       afterWrite(armed);
       return ids;
     },
-    readAdjustment(id: string) {
+    readAdjustment(id) {
       beforeRead();
       return actual.readAdjustment(id);
     },
+  };
+  return {
+    actual: actual.fixtures, port, agent, change: actual.change, saveTask: actual.saveTask, move: actual.move,
+    history: actual.history, agenda: actual.agenda, tasks: actual.tasks, close: actual.close,
     arm(value: Fault) {fault=value}, get fault() {return fault},
   };
 }

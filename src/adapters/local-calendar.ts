@@ -4,11 +4,10 @@ import {isDeepStrictEqual} from 'node:util';
 import {openConsoleDatabase} from './sqlite-store.ts';
 import {DEFAULT_TIME_ZONE, instant, nowInDefaultZone, range} from '../core/calendar-time.ts';
 import {fitsAdjustment, type AdjustmentConstraint} from '../core/adjustment-rules.ts';
+import {CalendarError} from '../core/calendar-port.ts';
 import type {CalendarTimeWindow, CreateStudyEventInput} from '../core/ports.ts';
 import type {CalendarEvent, HardPreferences} from '../core/schemas.ts';
 import type {Adjustment, Agenda, CalendarChange, ChangeItem, LocalEvent, LocalTask, TaskChange} from '../core/console-contracts.ts';
-
-export class CalendarError extends Error {}
 
 type Task = Omit<LocalTask, 'pending'>;
 type Move = {

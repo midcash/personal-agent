@@ -6,6 +6,11 @@
         "fitsAdjustment": "调整写前复核。确定性规则，纳入 PR B 确定性底座属性测试审计。"
       }
     },
+    "src/core/calendar-port.ts": {
+      "exempt": {
+        "CalendarError": "错误类型声明，没有独立规则。"
+      }
+    },
     "src/core/calendar-time.ts": {
       "property": ["nowInDefaultZone", "instant", "range", "zonedClock", "addDays", "resolveWhen"],
       "exempt": {

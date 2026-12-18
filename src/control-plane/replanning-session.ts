@@ -3,7 +3,7 @@ import {instant, nowInDefaultZone} from '../core/calendar-time.ts';
 import type {Adjustment, Exchange, TaskChange} from '../core/console-contracts.ts';
 import {continueTomorrow, handleOverlap, parallel, shiftDay, type Situation, type Suggestion} from '../core/replanning.ts';
 import {planPreferences} from '../core/planning.ts';
-import {CalendarError, type consoleCalendar} from '../adapters/console-calendar.ts';
+import {CalendarError, type ReplanningCalendar} from '../core/calendar-port.ts';
 import type {ControlPlaneStore} from '../adapters/sqlite-store.ts';
 import {buildReview, parseProgress} from './review.ts';
 
@@ -15,9 +15,7 @@ type ReviewDraft = {date:string; ids:string[]; waiting:string[]};
 type BoundEvent = {id:string; version:number; taskVersion?:number; date:string};
 const turnKey=(eventId:string)=>'console:turn:'+eventId;
 
-type Calendar = ReturnType<typeof consoleCalendar>;
-
-export function createReplanning(store:ControlPlaneStore, calendar:Calendar, clock:()=>number) {
+export function createReplanning(store:ControlPlaneStore, calendar:ReplanningCalendar, clock:()=>number) {
   let entries: Entry[]=JSON.parse(store.getMeta('adjustments') ?? '[]');
   const save=()=>store.setMeta('adjustments',JSON.stringify(entries));
   const now=()=>nowInDefaultZone(clock());
@@ -71,7 +69,7 @@ export function createReplanning(store:ControlPlaneStore, calendar:Calendar, clo
       save();
       return {text:'未查到这组变更的提交记录，未补写。请重新提出安排。',kind:'adjustment'};
     }
-    let events:ReturnType<Calendar['readAdjustment']>;
+    let events:ReturnType<ReplanningCalendar['readAdjustment']>;
     try { events=calendar.readAdjustment(plan.id); } catch { /* Keep the write barrier in place. */ }
     const checked=plan.items.filter((item,i)=>{
       const e=events?.[i];

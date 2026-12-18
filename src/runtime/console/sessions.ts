@@ -71,7 +71,7 @@ export async function openSession(profile: Profile, settings: Settings, data: st
       })},
       get fastModel() { return profile.model === 'pro' ? host.strongModel : host.fastModel; },
     });
-    const adjustments = createReplanning(host.store,simulator,clock);
+    const adjustments = createReplanning(host.store,simulator.agent,clock);
     const review = await createReviewClock(host);
     await review.tick();
     // A crash between the durable wake and showing its message is safe to replay.

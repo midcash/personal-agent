@@ -2,7 +2,8 @@ import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {expect, onTestFinished, test} from 'vitest';
-import {CalendarError, consoleCalendar} from '../src/adapters/console-calendar.ts';
+import {consoleCalendar} from '../src/adapters/console-calendar.ts';
+import {CalendarError} from '../src/core/calendar-port.ts';
 import {openConsoleDatabase, openControlPlaneStore} from '../src/adapters/sqlite-store.ts';
 import {reconcile, writeApproved} from '../src/control-plane/calendar-write.ts';
 import {DEFAULT_HARD_PREFERENCES} from '../src/core/schemas.ts';
@@ -189,6 +190,13 @@ test('AUTH-01/03: only exact, fresh approved moves of unlocked events are accept
   expect(fresh.port).not.toHaveProperty('deleteStudyEvent');
 });
 
+test('AUTH-01/03: the replanning agent receives no edit, delete, restore or lock capability', () => {
+  const {calendar} = fixture();
+  expect(Object.keys(calendar.agent).sort()).toEqual([
+    'agenda', 'applyAdjustment', 'findAdjustment', 'history', 'readAdjustment', 'saveProgress', 'tasks',
+  ]);
+});
+
 test('invalid edits cannot change metadata, leave orphaned tasks, or bypass version checks', () => {
   const {calendar} = fixture();
   calendar.change(create);
@@ -246,25 +254,25 @@ test('DAY-02/REC-02: confirm the whole chain, retain IDs and recover a lost repl
   const [a,b,c] = calendar.agenda().events;
   const plan = proposal({...shift(a,'14:30','15:45'), extend:true}, shift(b,'16:00','16:30'), shift(c,'16:45','17:15'));
   const constraints = new Map();
-  expect(() => calendar.applyAdjustment(plan, 'other', prefs, constraints)).toThrow(CalendarError);
-  expect(() => calendar.applyAdjustment(plan, plan.id, {...prefs, dailyCapMinutes:134}, constraints)).toThrow(CalendarError);
-  expect(() => calendar.applyAdjustment(plan, plan.id, {...prefs, slotMaxMinutes:60}, constraints)).toThrow(CalendarError);
+  expect(() => calendar.agent.applyAdjustment(plan, 'other', prefs, constraints)).toThrow(CalendarError);
+  expect(() => calendar.agent.applyAdjustment(plan, plan.id, {...prefs, dailyCapMinutes:134}, constraints)).toThrow(CalendarError);
+  expect(() => calendar.agent.applyAdjustment(plan, plan.id, {...prefs, slotMaxMinutes:60}, constraints)).toThrow(CalendarError);
   const overlapping = proposal(...plan.items.slice(0,2), shift(c,'16:40','17:10'));
-  expect(() => calendar.applyAdjustment(overlapping, plan.id, prefs, constraints)).toThrow(CalendarError);
+  expect(() => calendar.agent.applyAdjustment(overlapping, plan.id, prefs, constraints)).toThrow(CalendarError);
   expect(calendar.agenda().events).toEqual([a,b,c]);
-  expect(calendar.findAdjustment(plan.id)).toBeUndefined();
+  expect(calendar.agent.findAdjustment(plan.id)).toBeUndefined();
   calendar.arm('lost-read');
-  expect(() => calendar.applyAdjustment(plan, plan.id, prefs, constraints)).toThrow('lost receipt');
-  expect(() => calendar.readAdjustment(plan.id)).toThrow('read failure');
+  expect(() => calendar.agent.applyAdjustment(plan, plan.id, prefs, constraints)).toThrow('lost receipt');
+  expect(() => calendar.agent.readAdjustment(plan.id)).toThrow('read failure');
   calendar.change({action:'save', requestId:'edit', id:a.id, version:2, title:'用户已改名', taskId:c.taskId});
   calendar.change({action:'delete', requestId:'remove', id:b.id, version:2});
   const fresh = restart();
   const ids = [a.id,b.id,c.id];
-  expect(fresh.findAdjustment(plan.id)).toEqual(ids);
-  expect(fresh.readAdjustment(plan.id)).toEqual(plan.items.map(item =>
+  expect(fresh.agent.findAdjustment(plan.id)).toEqual(ids);
+  expect(fresh.agent.readAdjustment(plan.id)).toEqual(plan.items.map(item =>
     expect.objectContaining({id:item.id, version:2, taskId:item.taskId, start:item.start, end:item.end})));
-  expect(fresh.applyAdjustment(plan, plan.id, prefs, constraints)).toEqual(ids);
-  expect(() => fresh.applyAdjustment(overlapping, plan.id, prefs, constraints)).toThrow(CalendarError);
+  expect(fresh.agent.applyAdjustment(plan, plan.id, prefs, constraints)).toEqual(ids);
+  expect(() => fresh.agent.applyAdjustment(overlapping, plan.id, prefs, constraints)).toThrow(CalendarError);
   expect(fresh.agenda().deleted).toMatchObject([{id:b.id, version:3}]);
   expect(fresh.history(a.id).at(-1)).toMatchObject({title:'用户已改名', taskId:c.taskId, version:3});
   expect(fresh.history(c.id)).toHaveLength(2);
@@ -278,9 +286,9 @@ test('CAL-02/03: direct moves are stale once the original slot has started, even
   const prefs = DEFAULT_HARD_PREFERENCES;
   const move = {...item, id:event.id, version:event.version, requestId:'direct'};
   expect(() => calendar.move(move, {move, preferences:prefs}, prefs, new Map())).toThrow(CalendarError);
-  expect(() => calendar.applyAdjustment(proposal(item),'p1',prefs,new Map())).toThrow(CalendarError);
+  expect(() => calendar.agent.applyAdjustment(proposal(item),'p1',prefs,new Map())).toThrow(CalendarError);
   expect(calendar.history(event.id)).toEqual([event]);
-  expect(calendar.findAdjustment('p1')).toBeUndefined();
+  expect(calendar.agent.findAdjustment('p1')).toBeUndefined();
 });
 
 test('CAL-03: adjustment commit rechecks deadline, goal preferences and actual task effort', () => {
@@ -290,7 +298,7 @@ test('CAL-03: adjustment commit rechecks deadline, goal preferences and actual t
   const prefs = DEFAULT_HARD_PREFERENCES;
   const item = shift(event,'10:30','11:00');
   const goal = {deadline:at('11:00'), preferences:prefs, effort:'deep' as const};
-  const apply = (rule:typeof goal, change=item) => calendar.applyAdjustment(
+  const apply = (rule:typeof goal, change=item) => calendar.agent.applyAdjustment(
     proposal(change), 'p1', prefs, new Map([[event.taskId!, rule]]));
   expect(() => apply({...goal, deadline:at('10:59')})).toThrow(CalendarError);
   expect(() => apply({...goal, preferences:{...prefs, slotMinMinutes:35}})).toThrow(CalendarError);
@@ -299,7 +307,7 @@ test('CAL-03: adjustment commit rechecks deadline, goal preferences and actual t
   const earlier = new Map([[event.taskId!, {...goal, deadline:at('10:59')}]]);
   expect(() => calendar.move(move, {move, preferences:prefs}, prefs, earlier)).toThrow(CalendarError);
   expect(calendar.history(event.id)).toEqual([event]);
-  expect(calendar.findAdjustment('p1')).toBeUndefined();
+  expect(calendar.agent.findAdjustment('p1')).toBeUndefined();
   expect(apply(goal)).toEqual([event.id]);
 });
 
@@ -313,10 +321,10 @@ test('CAL-06: a task cannot be downgraded to light work to fit an evening train 
   const item: ChangeItem = {taskId:task.id, taskVersion:task.version, title:task.title, start:host.start,
     end:at('21:00'), parallelWith:host.id, effort:'light'};
   const goal = {deadline:at('22:00'), effort:'deep' as const, preferences:prefs};
-  const apply = () => calendar.applyAdjustment(proposal(item), 'p1', prefs, new Map([[task.id, goal]]));
+  const apply = () => calendar.agent.applyAdjustment(proposal(item), 'p1', prefs, new Map([[task.id, goal]]));
   expect(apply).toThrow(CalendarError);
   expect(calendar.agenda().events).toEqual([host]);
-  expect(calendar.findAdjustment('p1')).toBeUndefined();
+  expect(calendar.agent.findAdjustment('p1')).toBeUndefined();
 });
 
 test('CAL-06: a parallel approval covers only its host, with the daily cap and other constraints intact', () => {
@@ -325,10 +333,10 @@ test('CAL-06: a parallel approval covers only its host, with the daily cap and o
   calendar.change({...create, title:'动车', parallel:true, newTask:'出差', end:at('10:30')});
   const [host] = calendar.agenda().events;
   const plan = proposal({...first, title:'阅读', effort:'light', parallelWith: host.id});
-  const apply = (p:Adjustment) => calendar.applyAdjustment(p,p.id,prefs,new Map());
+  const apply = (p:Adjustment) => calendar.agent.applyAdjustment(p,p.id,prefs,new Map());
   expect(() => apply(proposal({...plan.items[0], start:at('10:15'), end:at('10:45')}))).toThrow(CalendarError);
   expect(() => apply(proposal({...plan.items[0], parallelWith:'missing'}))).toThrow(CalendarError);
-  expect(() => calendar.applyAdjustment(plan, plan.id, {...prefs, dailyCapMinutes:89}, new Map())).toThrow(CalendarError);
+  expect(() => calendar.agent.applyAdjustment(plan, plan.id, {...prefs, dailyCapMinutes:89}, new Map())).toThrow(CalendarError);
   calendar.change({...create, requestId:'meeting'});
   expect(() => apply(plan)).toThrow(CalendarError);
   expect(calendar.tasks()).toHaveLength(1);
@@ -336,11 +344,11 @@ test('CAL-06: a parallel approval covers only its host, with the daily cap and o
   calendar.change({action:'delete', id:meeting.id, version:1, requestId:'remove'});
   const [id] = apply(plan);
   expect(calendar.history(host.id)).toEqual([host]);
-  expect(calendar.readAdjustment(plan.id)?.[0]).toMatchObject({id, title:'阅读', locked:false, source:'agent'});
+  expect(calendar.agent.readAdjustment(plan.id)?.[0]).toMatchObject({id, title:'阅读', locked:false, source:'agent'});
   expect(calendar.tasks()).toHaveLength(2);
   const createdTask = calendar.tasks()[1];
   calendar.change({action:'save', requestId:'replace', id, version:1, taskId:host.taskId});
-  expect(calendar.readAdjustment(plan.id)?.[0]).toMatchObject({id, version:1, taskId:createdTask.id});
+  expect(calendar.agent.readAdjustment(plan.id)?.[0]).toMatchObject({id, version:1, taskId:createdTask.id});
 });
 
 test('CAL-02/REC-02: old ID-only receipts still resolve a continuation to its original revision', () => {
@@ -349,19 +357,19 @@ test('CAL-02/REC-02: old ID-only receipts still resolve a continuation to its or
   const [task] = calendar.tasks();
   const [original] = calendar.agenda().events;
   const plan = proposal({...second, title:'异常处理', effort:'deep', taskId:task.id, taskVersion:task.version});
-  const apply = () => calendar.applyAdjustment(plan,plan.id,DEFAULT_HARD_PREFERENCES,new Map());
+  const apply = () => calendar.agent.applyAdjustment(plan,plan.id,DEFAULT_HARD_PREFERENCES,new Map());
   calendar.arm('reject');
   expect(apply).toThrow(CalendarError);
-  expect(calendar.readAdjustment(plan.id)).toBeUndefined();
+  expect(calendar.agent.readAdjustment(plan.id)).toBeUndefined();
   const [id] = apply();
   expect(calendar.history(original.id)).toEqual([original]);
   expect(calendar.tasks()).toHaveLength(1);
-  expect(calendar.readAdjustment(plan.id)?.[0]).toMatchObject({id, taskId:task.id, version:1});
+  expect(calendar.agent.readAdjustment(plan.id)?.[0]).toMatchObject({id, taskId:task.id, version:1});
   calendar.change({action:'delete', id, version:1, requestId:'remove'});
   replaceReceipt(dir, plan.id, [id]);
   const fresh = restart();
-  expect(fresh.applyAdjustment(plan,plan.id,DEFAULT_HARD_PREFERENCES,new Map())).toEqual([id]);
-  expect(fresh.readAdjustment(plan.id)?.[0]).toMatchObject({id, version:1, taskId:task.id, deleted:false});
+  expect(fresh.agent.applyAdjustment(plan,plan.id,DEFAULT_HARD_PREFERENCES,new Map())).toEqual([id]);
+  expect(fresh.agent.readAdjustment(plan.id)?.[0]).toMatchObject({id, version:1, taskId:task.id, deleted:false});
   expect(fresh.agenda().deleted).toMatchObject([{id, version:2, deleted:true}]);
 });
 
@@ -370,15 +378,15 @@ test('REC-02: refuse a mismatched receipt even if a later revision still matches
   calendar.change({...create, title:'动车', parallel:true});
   const [host] = calendar.agenda().events;
   const plan = proposal({...first, title:'阅读', effort:'light', parallelWith:host.id});
-  const [id] = calendar.applyAdjustment(plan, plan.id, DEFAULT_HARD_PREFERENCES, new Map());
+  const [id] = calendar.agent.applyAdjustment(plan, plan.id, DEFAULT_HARD_PREFERENCES, new Map());
   const [task] = calendar.tasks();
   calendar.change({action:'save', requestId:'lock', id, version:1, locked:true});
   for (const ref of [{id, version:2, taskId:task.id}, {id, version:1, taskId:'wrong'}, {id, version:1}]) {
     replaceReceipt(dir, plan.id, [ref]);
-    expect(() => calendar.readAdjustment(plan.id)).toThrow(CalendarError);
+    expect(() => calendar.agent.readAdjustment(plan.id)).toThrow(CalendarError);
   }
   replaceReceipt(dir, plan.id, [id]);
-  expect(calendar.readAdjustment(plan.id)).toMatchObject([{id, version:1, taskId:task.id, locked:false}]);
+  expect(calendar.agent.readAdjustment(plan.id)).toMatchObject([{id, version:1, taskId:task.id, locked:false}]);
   expect(calendar.history(id)).toHaveLength(2);
 });
 
@@ -389,11 +397,11 @@ test('REVIEW-02: batch feedback is atomic, idempotent and clears only specified 
   }
   const initial = calendar.tasks();
   const corrections = initial.map(({id,title,version}) => ({id,title,requestId:id,version,actualMinutes:null}));
-  expect(() => calendar.saveProgress([corrections[0], {...corrections[1], version:2}])).toThrow(CalendarError);
+  expect(() => calendar.agent.saveProgress([corrections[0], {...corrections[1], version:2}])).toThrow(CalendarError);
   expect(calendar.tasks()).toEqual(initial);
-  calendar.saveProgress(corrections);
+  calendar.agent.saveProgress(corrections);
   const fresh = restart();
-  fresh.saveProgress(corrections);
+  fresh.agent.saveProgress(corrections);
   for (const task of fresh.tasks()) {
     expect(task.actualMinutes).toBeUndefined();
     expect(task).toMatchObject({remainingMinutes:30, version:2});
@@ -406,7 +414,7 @@ test('AUTH-01/REC-03: stale identity, completion and lock changes reject the who
   calendar.change({...create, newTask:'联调', locked:false});
   const [source] = calendar.agenda().events;
   const item = shift(source, '10:30', '11:00');
-  const apply = (plan:Adjustment) => calendar.applyAdjustment(plan, plan.id, prefs, new Map());
+  const apply = (plan:Adjustment) => calendar.agent.applyAdjustment(plan, plan.id, prefs, new Map());
   expect(() => apply({...proposal(item), status:'offered'})).toThrow(CalendarError);
   expect(() => apply(proposal({...item, fromStart:at('09:31')}))).toThrow(CalendarError);
   expect(() => apply(proposal({...item, title:'替换'}))).toThrow(CalendarError);
@@ -418,7 +426,7 @@ test('AUTH-01/REC-03: stale identity, completion and lock changes reject the who
   calendar.saveTask({requestId:'done', id:source.taskId, title:source.title, version:1, progress:'done'});
   const continuation = {...second, title:'续排', effort:'deep' as const, taskId:item.taskId};
   for (const taskVersion of [1,2]) expect(() => apply(proposal({...continuation,taskVersion}))).toThrow(CalendarError);
-  expect(calendar.readAdjustment('p1')).toBeUndefined();
+  expect(calendar.agent.readAdjustment('p1')).toBeUndefined();
   expect(calendar.history(source.id)).toHaveLength(2);
 });
 
@@ -427,7 +435,7 @@ test('CAL-06: disabled or deleted host and expired extensions do not create work
   calendar.change({...create, title:'动车', end:at('11:30')});
   calendar.change({...create, requestId:'elapsed', locked:false});
   const [host, expired] = calendar.agenda().events;
-  const apply = (item:ChangeItem) => calendar.applyAdjustment(proposal(item),'p1',DEFAULT_HARD_PREFERENCES,new Map());
+  const apply = (item:ChangeItem) => calendar.agent.applyAdjustment(proposal(item),'p1',DEFAULT_HARD_PREFERENCES,new Map());
   const item = {...second, title:'阅读', effort:'light' as const, parallelWith:host.id};
   expect(() => apply(item)).toThrow(CalendarError);
   calendar.change({action:'save', id:host.id, version:1, parallel:true, requestId:'permit'});

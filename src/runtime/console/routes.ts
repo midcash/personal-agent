@@ -6,7 +6,7 @@ import {mkdirSync, mkdtempSync, rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {openDirectory, type Profile} from '../../adapters/console-store.ts';
-import {CalendarError} from '../../adapters/console-calendar.ts';
+import {CalendarError} from '../../core/calendar-port.ts';
 import {acquireExclusiveHostLock} from '../host.ts';
 import {installPersonalRoutes} from './personal-routes.ts';
 import {Scenario, loadScenario, insertConflict, initialTime} from './scenarios.ts';
