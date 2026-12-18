@@ -98,7 +98,7 @@ test('GOAL-01 PREF-01 CAL-01 REC-01 two real Harness turns, zero writes before t
   await f.send(inbound);
   const plan = f.latest();
   expect(f.replies).toHaveLength(2);
-  expect(f.replies.at(-1)).toEqual({kind: 'proposal', plan, reason: ''});
+  expect(f.replies.at(-1)).toStrictEqual({kind: 'proposal', plan, reason: ''});
   expect(plan.slots.map(s => s.output)).toEqual(['接口术语表', '可运行脚本']);
   expect(f.host.counts).toEqual({model: 2});
   expect(f.host.telemetry.getFinishedSpans()).toHaveLength(2);

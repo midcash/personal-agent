@@ -66,10 +66,12 @@ export function createPlanningSession(deps: Dependencies) {
       log({operation: 'stop', outcome: 'no-slot', deadline, limits: preferences});
       return reason + '近期可用时段不足或任务时长超出限制。请调整任务、期限或作息后再提案。未写入日历。';
     }
+    // Leave the key out when the channel has no context token, so the reply equals the stored plan.
+    const contextToken = calendar.contextToken?.();
     const plan: Plan = {
       version, id: randomUUID().replaceAll('-', '').slice(0, 12), status: 'offered',
       deadline, goal, base, preferences, slots,
-      contextToken: calendar.contextToken?.(),
+      ...(contextToken && {contextToken}),
     };
     store.savePlan(plan);
     log({operation: 'offer', version, deadline, limits: preferences, slots: outcomes(plan),
