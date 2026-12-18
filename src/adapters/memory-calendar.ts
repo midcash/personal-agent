@@ -1,13 +1,6 @@
 import {randomUUID} from 'node:crypto';
 import {DEFAULT_TIME_ZONE, range} from '../core/calendar-time.ts';
-import type {
-  CalendarTimeWindow,
-  CreateStudyEventInput,
-  FeishuCalendarPort,
-  FeishuCardMessage,
-  FeishuInboundEvent,
-  FeishuMessagingPort,
-} from '../core/ports.ts';
+import type {CalendarTimeWindow, CreateStudyEventInput, PlanningCalendar} from '../core/ports.ts';
 import {CalendarEventSchema, type CalendarEvent} from '../core/schemas.ts';
 
 function listEventsInWindow(events: Iterable<CalendarEvent>, window: CalendarTimeWindow): CalendarEvent[] {
@@ -21,11 +14,10 @@ function listEventsInWindow(events: Iterable<CalendarEvent>, window: CalendarTim
 }
 
 /**
- * In-memory Feishu Calendar mock preserving the exact production security invariant:
- * primary calendar can only be seeded by test fixtures and read by the agent;
- * all mutating operations target studyCalendarId exclusively and honor idempotencyKey.
+ * In-memory calendar for the Console and offline checks. Only fixtures can seed the primary calendar,
+ * which the agent reads only. Every mutation targets studyCalendarId and honors idempotencyKey.
  */
-export class MockFeishuCalendarAdapter implements FeishuCalendarPort {
+export class MemoryCalendar implements PlanningCalendar {
   readonly primaryCalendarId: string;
   readonly studyCalendarId: string;
   private readonly primaryEvents = new Map<string, CalendarEvent>();
@@ -107,56 +99,5 @@ export class MockFeishuCalendarAdapter implements FeishuCalendarPort {
     }
     this.studyEvents.delete(eventId);
     this.idempotencyCache.set(idempotencyKey, 'DELETED');
-  }
-}
-
-export interface SentFeishuRecord {
-  readonly messageId: string;
-  readonly recipientId: string;
-  readonly kind: 'text' | 'card';
-  readonly text?: string;
-  readonly card?: FeishuCardMessage;
-  readonly idempotencyKey: string;
-}
-
-export class MockFeishuMessagingAdapter implements FeishuMessagingPort {
-  readonly sent: SentFeishuRecord[] = [];
-  private readonly idempotencyMap = new Map<string, string>();
-  private readonly subscribers = new Set<(event: FeishuInboundEvent) => Promise<void>>();
-
-  async sendText(recipientId: string, text: string, idempotencyKey: string): Promise<{messageId: string}> {
-    const existing = this.idempotencyMap.get(idempotencyKey);
-    if (existing) return {messageId: existing};
-    const messageId = `msg-${randomUUID().slice(0, 8)}`;
-    this.idempotencyMap.set(idempotencyKey, messageId);
-    this.sent.push({messageId, recipientId, kind: 'text', text, idempotencyKey});
-    return {messageId};
-  }
-
-  async sendCard(
-    recipientId: string,
-    card: FeishuCardMessage,
-    idempotencyKey: string,
-  ): Promise<{messageId: string}> {
-    const existing = this.idempotencyMap.get(idempotencyKey);
-    if (existing) return {messageId: existing};
-    const messageId = `card-${randomUUID().slice(0, 8)}`;
-    this.idempotencyMap.set(idempotencyKey, messageId);
-    this.sent.push({messageId, recipientId, kind: 'card', card, idempotencyKey});
-    return {messageId};
-  }
-
-  async subscribe(handler: (event: FeishuInboundEvent) => Promise<void>): Promise<() => Promise<void>> {
-    this.subscribers.add(handler);
-    return async () => {
-      this.subscribers.delete(handler);
-    };
-  }
-
-  /** Test helper simulating an inbound Feishu WS message or card callback. */
-  async emitInbound(event: FeishuInboundEvent): Promise<void> {
-    for (const handler of this.subscribers) {
-      await handler(event);
-    }
   }
 }

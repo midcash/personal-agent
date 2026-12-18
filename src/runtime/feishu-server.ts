@@ -1,6 +1,6 @@
 import {parseArgs} from 'node:util';
-import {feishuConfig, loadEnv} from '../core/env.ts';
-import {feishuClient, feishuReplies, listenFeishu, openPlanningCalendar} from '../adapters/feishu.ts';
+import {loadEnv} from '../core/env.ts';
+import {feishuClient, feishuConfig, feishuReplies, listenFeishu, openPlanningCalendar} from '../adapters/feishu.ts';
 import {createPlanningSession} from '../control-plane/planning-session.ts';
 import {startChronoMindHost} from './host.ts';
 
@@ -18,11 +18,11 @@ async function main() {
   try {
     const client = feishuClient(config);
     const calendar = await openPlanningCalendar(client, config.owner, config.calendarId);
-    const session = createPlanningSession({...host, calendar, owner: config.owner, messaging: feishuReplies(client, config.owner)});
+    const session = createPlanningSession({...host, calendar, owner: config.owner, respond: feishuReplies(client, config.owner)});
     try {
-      await listenFeishu(config, event => {
+      await listenFeishu(config, input => {
         if (controller.signal.aborted) return;
-        void session.receive(event).catch(() => console.error('chronomind.feishu.delivery_failed'));
+        void session.receive(input).catch(() => console.error('chronomind.feishu.delivery_failed'));
       }, controller.signal, () => console.log('chronomind.feishu.connected'));
     } finally {
       controller.abort();

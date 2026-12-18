@@ -25,13 +25,15 @@ function duration(plan:Proposal) {
   return [minutes>=60 ? Math.floor(minutes/60)+' 小时' : '', minutes%60 ? minutes%60+' 分钟' : ''].filter(Boolean).join(' ');
 }
 
-function planIntro(plan:Proposal, reply:string) {
+// A replacement proposal explains why. A first offer summarizes the plan.
+function planIntro(plan:Proposal, reason:string) {
+  if (reason) return reason;
   const first = plan.slots[0], last = plan.slots.at(-1)!;
   const end = weekday(last.end)+' '+hm(last.end);
   const due = short(plan.deadline)+' '+hm(plan.deadline);
   const summary = plan.slots.length===1 ? '已为「'+first.title+'」预留 '+duration(plan)+'。' :
     '先安排「'+first.title+'」，最后是「'+last.title+'」。预计'+end+'完成。';
-  return reply.startsWith('截止 ')?summary+'截止时间是 '+due+'。':reply;
+  return summary+'截止时间是 '+due+'。';
 }
 
 function ProposalCard({plan, busy, mutate, focus}: {
@@ -237,7 +239,7 @@ function App() {
               <div className="answer"><div className="row agent"><Mark size={21}/> ChronoMind</div>
                 <details className="trace"><summary><Sparkles size={14}/>{p?'已完成规划 · '+p.slots.length+' 项任务':m.verified?'已核对 '+m.verified+' 项':'执行摘要'} · {state.scenario&&i===0?'示例':m.elapsedMs+' ms'} <ChevronRight size={13}/></summary>
                   <div className="trace-line">{state.scenario?state.scenario+' · ':''}{m.model||'本地处理'} · {m.elapsedMs} ms · 创建请求 {m.writes} 次 · 已核对 {m.verified} 项</div></details>
-                {m.text && <p>{p?planIntro(p,m.text):m.text}</p>}
+                {(p||m.text) && <p>{p?planIntro(p,m.text):m.text}</p>}
                 {p && !repeated && <ProposalCard plan={p} busy={busy} mutate={mutate} focus={locate}/>}
               </div></div>;
           })}

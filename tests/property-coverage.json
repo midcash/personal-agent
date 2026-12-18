@@ -15,8 +15,7 @@
     "src/core/env.ts": {
       "property": ["parseHostOptions", "loadEnv"],
       "exempt": {
-        "ALLOWED_ENV_KEYS": "允许键常量，由 loadEnv 的属性测试检查其约束。",
-        "feishuConfig": "飞书可选扩展的配置映射，由飞书离线回归覆盖。"
+        "ALLOWED_ENV_KEYS": "允许键常量，由 loadEnv 的属性测试检查其约束。"
       }
     },
     "src/core/planning-preferences.ts": {

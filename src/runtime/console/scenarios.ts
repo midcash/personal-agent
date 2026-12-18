@@ -1,11 +1,11 @@
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {DEFAULT_TIME_ZONE} from '../../core/calendar-time.ts';
-import type {MockFeishuCalendarAdapter} from '../../adapters/mocks.ts';
+import type {CalendarEvent} from '../../core/schemas.ts';
 import type {Plan} from '../../core/planning.ts';
 
 type FixtureTarget = {
-  calendar: MockFeishuCalendarAdapter;
+  calendar: {seedPrimaryEvent(event: Omit<CalendarEvent, 'calendarId'>): void};
   latest(): Plan | undefined;
   deliver(text:string,eventId:string): Promise<unknown>;
 };

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {describe, expectTypeOf, test} from 'vitest';
-import type {FeishuInboundEvent} from '../src/core/ports.ts';
+import type {PlanningInput} from '../src/core/planning-channel.ts';
 import {nowInDefaultZone} from '../src/core/calendar-time.ts';
 import {
   CalendarEventSchema,
@@ -8,17 +8,19 @@ import {
   HardPreferencesSchema,
   SoftStyleMemorySchema,
 } from '../src/core/schemas.ts';
-import {MockFeishuCalendarAdapter, MockFeishuMessagingAdapter} from '../src/adapters/mocks.ts';
+import {MemoryCalendar} from '../src/adapters/memory-calendar.ts';
 
 describe('core zod schemas', () => {
-  test('requires the payload associated with each kind of Feishu event', () => {
-    type Base = Pick<FeishuInboundEvent, 'eventId' | 'senderId' | 'receivedAt'>;
-    expectTypeOf<Base & {kind: 'card_action'}>().not.toExtend<FeishuInboundEvent>();
-    expectTypeOf<Base & {kind: 'text_message'}>().not.toExtend<FeishuInboundEvent>();
-    expectTypeOf<Base & {kind: 'text_message'; text: string}>().toExtend<FeishuInboundEvent>();
-    expectTypeOf<Base & {kind: 'card_action'; action: {
-      actionType: string; taskId: string; stateVersion: number;
-    }}>().toExtend<FeishuInboundEvent>();
+  test('requires the payload associated with each kind of planning input', () => {
+    type Base = Pick<PlanningInput, 'eventId' | 'senderId'>;
+    type Decision = {action: 'confirm'; proposalId: string; version: number};
+    expectTypeOf<Base & {kind: 'decision'}>().not.toExtend<PlanningInput>();
+    expectTypeOf<Base & {kind: 'text'}>().not.toExtend<PlanningInput>();
+    expectTypeOf<Base & {kind: 'text'; text: string; decision: Decision}>().not.toExtend<PlanningInput>();
+    expectTypeOf<Base & {kind: 'decision'; decision: {action: 'delete'; proposalId: string; version: number}}>()
+      .not.toExtend<PlanningInput>();
+    expectTypeOf<Base & {kind: 'text'; text: string}>().toExtend<PlanningInput>();
+    expectTypeOf<Base & {kind: 'decision'; decision: Decision}>().toExtend<PlanningInput>();
   });
 
   test('preferences and calendar events require a named time zone', () => {
@@ -61,7 +63,7 @@ describe('core zod schemas', () => {
 
 describe('external port mocks', () => {
   test('both calendars reject malformed, empty and inverted windows even with no events', async () => {
-    const calendar = new MockFeishuCalendarAdapter();
+    const calendar = new MemoryCalendar();
     const start = '2026-12-12T09:00:00+08:00', end = '2026-12-12T10:00:00+08:00';
     for (const count of [0, 1]) {
       if (count) {
@@ -78,7 +80,7 @@ describe('external port mocks', () => {
   });
 
   test('calendar seeds, queries, mutations and idempotent replays return independent snapshots', async () => {
-    const calendar = new MockFeishuCalendarAdapter();
+    const calendar = new MemoryCalendar();
     const start = '2026-12-12T09:00:00+08:00', end = '2026-12-12T10:00:00+08:00';
     const window = {startIso: start, endIso: end};
     const seed = calendar.seedPrimaryEvent({id: 'p', title: 'Meeting', start, end, timeZone: 'Etc/GMT-8'});
@@ -101,7 +103,7 @@ describe('external port mocks', () => {
   });
 
   test('calendar accepts UTC+8 clock output and preserves millisecond boundaries', async () => {
-    const calendar = new MockFeishuCalendarAdapter();
+    const calendar = new MemoryCalendar();
     const start = nowInDefaultZone(Date.parse('2026-12-12T01:00:00Z'));
     const end = '2026-12-12T01:00:00.001Z';
     const event = await calendar.createStudyEvent({title: 'Study', start, end, idempotencyKey: 'ms'});
@@ -114,8 +116,8 @@ describe('external port mocks', () => {
     assert.deepEqual(await calendar.listStudyEvents({startIso: start, endIso: end}), [event]);
   });
 
-  test('MockFeishuCalendarAdapter enforces primary read-only isolation and study sub-calendar idempotency', async () => {
-    const calendar = new MockFeishuCalendarAdapter();
+  test('MemoryCalendar enforces primary read-only isolation and study sub-calendar idempotency', async () => {
+    const calendar = new MemoryCalendar();
     const meeting = calendar.seedPrimaryEvent({
       id: 'primary-mtg-1',
       title: 'Team Standup',
@@ -153,28 +155,5 @@ describe('external port mocks', () => {
       endIso: '2026-12-13T00:00:00+08:00',
     });
     assert.equal(listed.length, 1);
-  });
-
-  test('MockFeishuMessagingAdapter deduplicates outbound sends by idempotencyKey and dispatches inbound events', async () => {
-    const msg = new MockFeishuMessagingAdapter();
-    const received: string[] = [];
-    const unsubscribe = await msg.subscribe(async ev => {
-      received.push(ev.eventId);
-    });
-
-    const a = await msg.sendText('u1', 'hello', 'send-1');
-    const b = await msg.sendText('u1', 'hello', 'send-1');
-    assert.equal(a.messageId, b.messageId);
-    assert.equal(msg.sent.length, 1);
-
-    await msg.emitInbound({
-      eventId: 'ev-101',
-      kind: 'text_message',
-      senderId: 'u1',
-      text: '帮我安排学习',
-      receivedAt: '2026-12-12T09:00:00+08:00',
-    });
-    assert.deepEqual(received, ['ev-101']);
-    await unsubscribe();
   });
 });

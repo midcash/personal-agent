@@ -1,10 +1,10 @@
-import {MockFeishuCalendarAdapter} from './mocks.ts';
+import {MemoryCalendar} from './memory-calendar.ts';
 import type {PlanningCalendar} from '../core/ports.ts';
 import type {Fault} from '../core/console-contracts.ts';
 
 // Diagnostics read the underlying adapter. Only the agent experiences injected faults.
 export function consoleCalendar() {
-  const actual = new MockFeishuCalendarAdapter();
+  const actual = new MemoryCalendar();
   let fault: Fault = 'none';
   let blockNextRead = false;
   const port: PlanningCalendar = {

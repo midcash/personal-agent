@@ -18,17 +18,6 @@ export const ALLOWED_ENV_KEYS = new Set([
   'FEISHU_STUDY_CALENDAR_ID',
 ]);
 
-export function feishuConfig(env: Record<string, string | undefined>) {
-  const calendarId = env.FEISHU_CALENDAR_ID || env.FEISHU_STUDY_CALENDAR_ID;
-  if (env.FEISHU_STUDY_CALENDAR_ID && calendarId !== env.FEISHU_STUDY_CALENDAR_ID) {
-    throw new Error('Conflicting Feishu calendars');
-  }
-  return z.object({
-    appId: z.string().trim().min(1), appSecret: z.string().trim().min(1),
-    owner: z.string().regex(/^ou_[\w-]+$/), calendarId: z.string().regex(/^[\w.@-]+$/),
-  }).parse({appId: env.FEISHU_APP_ID, appSecret: env.FEISHU_APP_SECRET, owner: env.FEISHU_OWNER_OPEN_ID, calendarId});
-}
-
 const HostModeSchema = z.enum(['offline', 'deepseek'], {error: 'mode must be offline or deepseek'});
 
 const HostOptionsSchema = z.object({
