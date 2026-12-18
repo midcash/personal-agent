@@ -17,7 +17,8 @@ const simple = <K extends string>(kind: K) => z.strictObject({kind: z.literal(ki
  * clock times and quotes from the message. The server resolves dates and checks every effect.
  */
 export const TurnIntentSchema = z.discriminatedUnion('kind', [
-  simple('goal'), simple('continue'), simple('keep'), simple('overlap'), simple('review'), simple('delete'),
+  // A goal reading carries no data: the goal agent reads the message itself. Fields the model adds are dropped.
+  z.object({kind: z.literal('goal')}).strip(), simple('continue'), simple('keep'), simple('overlap'), simple('review'), simple('delete'),
   simple('confirm'),
   z.strictObject({kind: z.literal('task'), title: z.string().trim().min(1).max(100)}),
   z.strictObject({

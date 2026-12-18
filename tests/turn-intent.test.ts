@@ -137,8 +137,10 @@ test('the reading schema admits only references, enums, whole minutes, clock tim
   ];
   for (const reading of accepted) expect(TurnIntentSchema.safeParse(reading).success, JSON.stringify(reading)).toBe(true);
   expect(TurnIntentSchema.parse(accepted[2])).toEqual({kind: 'progress', items: [{task: 't1', quote: '联调完成了', progress: 'done'}]});
+  // A goal reading keeps only its kind, so a date the model adds never reaches the server.
+  expect(TurnIntentSchema.parse({kind: 'goal', day: '2026-12-16'})).toStrictEqual({kind: 'goal'});
   const rejected = [
-    {kind: 'goal', day: '2026-12-16'}, {kind: 'move'}, {kind: 'shift', event: 'evt-123', minutes: 30},
+    {kind: 'move'}, {kind: 'shift', event: 'evt-123', minutes: 30},
     {kind: 'shift', event: 'e1', minutes: 30.5}, {kind: 'shift', event: 'e1', until: '25:00'},
     {kind: 'shift', event: 'e2', day: '下周一', time: '15:00'}, {kind: 'shift', event: 'e2', date: '2026-12-16', time: '15:00'},
     {kind: 'progress', items: [{task: '接口联调', quote: '完成了', progress: 'done'}]},

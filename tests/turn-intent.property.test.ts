@@ -112,13 +112,14 @@ describe('turn reading schema', () => {
     }), pbtParams({seedOffset: 701, numRuns: 300}));
   });
 
-  test('a field the schema does not name is rejected, at the top level or inside a progress item', () => {
+  test('a field the schema does not name is rejected, at the top level or inside a progress item; a goal keeps only its kind', () => {
     const extraKey = fc.constantFrom('date', 'id', 'compatible', 'confidence', 'eventId', 'start');
     fc.assert(fc.property(readingArb, extraKey, fc.oneof(fc.string(), fc.integer(), fc.boolean()), fc.boolean(),
       (reading, key, value, nested) => {
         const items = reading.items as Reading[] | undefined;
         const changed = nested && items?.length ? {...reading, items: [{...items[0], [key]: value}, ...items.slice(1)]}
           : {...reading, [key]: value};
+        if (reading.kind === 'goal') { expect(TurnIntentSchema.parse(changed)).toStrictEqual({kind: 'goal'}); return; }
         expect(TurnIntentSchema.safeParse(changed).success).toBe(false);
       }), pbtParams({seedOffset: 702, numRuns: 300}));
   });

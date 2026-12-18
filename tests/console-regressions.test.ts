@@ -153,6 +153,11 @@ test.each(['周五 18:00 前完成分布式并行计算作业','明天 18:00 前
   const {say}=await day();
   expect((await say(text)).status).toBe('offered');
 });
+test('C-09: a goal reading still goes to planning when the model adds its own fields',async()=>{
+  const {say}=await day();
+  const reading={kind:'goal',deadline:'2026-12-18 18:00',goal:'面试演示',items:['接口联调','整理讲稿']};
+  expect((await say('周五 18:00 前完成面试演示。今天安排接口联调和整理讲稿。',reading)).status).toBe('offered');
+});
 test('C-09: a date clarification does not edit the calendar',async()=>{
   const {say}=await day();
   expect((await say('帮我安排演示')).messages.at(-1)?.outcome).toBe('clarify');
