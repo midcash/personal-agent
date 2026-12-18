@@ -1,10 +1,7 @@
 {
   "modules": {
     "src/core/adjustment-rules.ts": {
-      "deferred": {
-        "compatibleParallel": "模型分类后的并行硬矩阵，replanning-rules.test.ts 已穷举全部组合。第 5 步按属性测试清单重新分类。",
-        "fitsAdjustment": "调整写前复核。确定性规则，纳入 PR B 确定性底座属性测试审计。"
-      }
+      "property": ["compatibleParallel", "fitsAdjustment"]
     },
     "src/core/calendar-port.ts": {
       "exempt": {
@@ -49,12 +46,7 @@
       }
     },
     "src/core/replanning.ts": {
-      "deferred": {
-        "shiftDay": "已改为接收模型给出的结构化顺延或改期请求。第 5 步补属性测试。",
-        "parallel": "已改为接收模型给出的结构化并行请求并经硬矩阵校验。第 5 步补属性测试。",
-        "handleOverlap": "重叠日程的确定性调整建议。确定性规则，纳入 PR B 确定性底座属性测试审计。",
-        "continueTomorrow": "未完成任务的确定性续排建议。确定性规则，纳入 PR B 确定性底座属性测试审计。"
-      }
+      "property": ["shiftDay", "parallel", "handleOverlap", "continueTomorrow"]
     },
     "src/core/schemas.ts": {
       "property": ["TimeWindowSchema", "HardPreferencesSchema"],
