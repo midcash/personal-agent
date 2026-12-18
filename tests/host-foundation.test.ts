@@ -193,17 +193,24 @@ describe('ChronoMind pi-durable host foundation', () => {
     assert.equal(closed, 1);
   });
 
-  test('a study alarm that is already due fires once and completes', async () => {
+  test('a due study alarm fires once, and an aborted pending alarm completes as aborted without firing', async () => {
     const options = {...tempOptions(), nowFile: '2000-01-01T00:00:00Z'};
     const host = await startChronoMindHost(options);
     try {
       const conv = await host.harness.root(ctx);
-      const taskId = await conv.commit(tx => tx.createTask(StudyAlarmTask, {
-        taskKey: 'due', conversationId: conv.id, until: Date.parse(options.nowFile),
+      const now = Date.parse(options.nowFile);
+      const arm = (taskKey: string, until: number) => conv.commit(tx => tx.createTask(StudyAlarmTask, {
+        taskKey, conversationId: conv.id, until,
       }, {ownership: {kind: 'conversation'}}), ctx);
+      const due = await arm('due', now);
+      const pending = await arm('pending', now + 3_600_000);
       host.harness.resume();
-      const settled = await host.harness.waitForTask(taskId, ctx);
-      assert.deepEqual(settled.state.outcome, {status: 'completed', result: 'alarm:due'});
+      assert.deepEqual((await host.harness.waitForTask(due, ctx)).state.outcome, {status: 'completed', result: 'alarm:due'});
+      await host.harness.abortTask(pending, ctx);
+      assert.deepEqual((await host.harness.waitForTask(pending, ctx)).state.outcome, {status: 'aborted'});
+      const {items} = await conv.entries({}, 100, undefined, ctx);
+      const fired = items.filter(entry => entry.kind === 'chronomind.alarm-fired');
+      assert.deepEqual(fired.map(entry => (entry.data as {taskKey: string}).taskKey), ['due']);
     } finally {
       await host.close();
     }
