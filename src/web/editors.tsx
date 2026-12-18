@@ -129,14 +129,15 @@ export function Trash({state,busy,mutate,close}:EditorProps & {close:(start?:str
 
 export function TaskEditor({state,busy,mutate,task,close}:EditorProps & {task?:LocalTask;close:()=>void}) {
   const {save,error} = useSave(mutate);
+  const [progress,setProgress] = useState<LocalTask['progress']>(task?.progress ?? 'unknown');
   const goals = new Set([...state.tasks.map(t=>t.goal),...state.plans.map(p=>p.goal.goal)].filter(Boolean));
   async function submit(ev:FormEvent<HTMLFormElement>) {
     ev.preventDefault();
     const form = new FormData(ev.currentTarget);
     const n = (key:string)=>form.get(key)?Number(form.get(key)):null;
     const result = await save('/tasks',{id:task?.id,version:task?.version,title:String(form.get('title')).trim(),
-      goal:String(form.get('goal')).trim()||null, progress:form.get('progress') as LocalTask['progress'],
-      actualMinutes:n('actualMinutes'),remainingMinutes:n('remainingMinutes')});
+      goal:String(form.get('goal')).trim()||null, progress,
+      actualMinutes:n('actualMinutes'),remainingMinutes:progress==='done'?0:n('remainingMinutes')});
     if (result) close();
   }
   return <Modal title={task?'编辑任务':'新建任务'} close={close}>
@@ -144,12 +145,13 @@ export function TaskEditor({state,busy,mutate,task,close}:EditorProps & {task?:L
       <label>任务名称<input className="field" name="title" maxLength={100} required placeholder="例如，研究 MCP 协议" defaultValue={task?.title}/></label>
       <label>所属目标<input list="goals" className="field" name="goal" maxLength={100} placeholder="可选，选择或输入目标" defaultValue={task?.goal}/></label>
       <datalist id="goals">{Array.from(goals).map(goal=><option key={goal} value={goal}/>)}</datalist>
-      <label>任务进度<select name="progress" defaultValue={task?.progress ?? 'unknown'}>
+      <label>任务进度<select name="progress" value={progress} onChange={e=>setProgress(e.target.value as LocalTask['progress'])}>
         {Object.entries(progressLabels).map(([key,label])=><option key={key} value={key}>{label}</option>)}
       </select></label>
       <div className="row wrap">
         <label>实际投入（分钟）<input className="field" type="number" min={0} name="actualMinutes" defaultValue={task?.actualMinutes} placeholder="未记录"/></label>
-        <label>剩余工作（分钟）<input className="field" type="number" min={0} name="remainingMinutes" defaultValue={task?.remainingMinutes} placeholder="未记录"/></label>
+        <label>剩余工作（分钟）<input className="field" type="number" min={0} name="remainingMinutes" key={String(progress==='done')} disabled={progress==='done'}
+          defaultValue={progress==='done'?0:task?.progress==='done'?undefined:task?.remainingMinutes} placeholder="未记录"/></label>
       </div>
       <p className="note">{task?'修改进度不会移动或删除已有日程。':'可以先保存任务，之后再安排时间。'}</p>
       {error && <p role="alert" className="warn">{error}</p>}

@@ -130,13 +130,21 @@ export function createPlanningSession(deps: Dependencies) {
       }
       if (action.actionType === 'confirm') {
         log({operation: 'confirm', version: current.version});
-        if (current.contextToken !== calendar.contextToken?.()) {
+        const context=calendar.contextToken?.();
+        if (current.contextToken?.tasks !== context?.tasks) {
           current.status = 'invalid';
           store.savePlan(current);
           log({operation: 'stale', version: current.version});
           return '任务进度或偏好已变更，此确认已失效。请根据最新情况重新规划。';
         }
-        const result = await writeApproved(ctx, current);
+        // A style change requires a fresh decision, even if the time slots still fit.
+        const styleChanged=current.contextToken?.soft !== context?.soft;
+        if (styleChanged) {
+          current.status='invalid';
+          store.savePlan(current);
+          log({operation:'stale', version:current.version});
+        }
+        const result = styleChanged ? 'conflict' : await writeApproved(ctx, current);
         if (result === 'conflict' || result === 'expired') {
           const updated = store.getHardPreferences();
           const constraints = {...current.goal.constraints};
@@ -146,6 +154,7 @@ export function createPlanningSession(deps: Dependencies) {
           const goal = {...current.goal, constraints};
           return offer(goal, current.deadline, result === 'expired'
             ? '原定开始时间已过，原提案失效，请确认新的时段。'
+            : styleChanged ? '偏好已变化，原提案已失效。请核对沿用的任务和新时段，再确认或提出修改。'
             : '原提案已因时间、日历或作息变化失效，请重新确认。');
         }
         return report(current);

@@ -68,8 +68,10 @@ export async function openSession(profile: Profile, settings: Settings, data: st
     cleanup.push(journal.close);
     const session = createPlanningSession({
       ...host, owner, messaging, onReplay,
-      calendar: {...simulator.port, contextToken: () => createHash('sha256')
-        .update(JSON.stringify(simulator.tasks().map(t => [t.id, t.version]))).digest('hex')},
+      calendar: {...simulator.port, contextToken: () => ({
+        tasks: createHash('sha256').update(JSON.stringify(simulator.tasks().map(t => [t.id, t.version]))).digest('hex'),
+        soft: createHash('sha256').update(JSON.stringify(host.store.getSoftStyleMemory().notes)).digest('hex'),
+      })},
       get fastModel() { return profile.model === 'pro' ? host.strongModel : host.fastModel; },
     });
     const adjustments = createReplanning(host.store,simulator,clock);
@@ -91,6 +93,17 @@ export async function openSession(profile: Profile, settings: Settings, data: st
   const {store} = host;
   let replayCount = store.readReplay().length;
   let revision = Date.now();
+  // A scheduled task becomes pending when its last active interval ends.
+  // Poll the cached boundary, without scanning the whole calendar on each request.
+  let nextEnd = Infinity;
+  function updates() {
+    const ms=clock();
+    if (ms>=nextEnd) {
+      revision++;
+      nextEnd=Infinity;
+    }
+    return {revision,now:nowInDefaultZone(ms)};
+  }
   let closed = false;
   let queue = Promise.resolve();
   function changed() {
@@ -161,6 +174,12 @@ export async function openSession(profile: Profile, settings: Settings, data: st
 
   async function snapshot(): Promise<SessionState> {
     const events = simulator.agenda();
+    const {now:stamp}=updates();
+    const ms=instant(stamp);
+    nextEnd=events.events.reduce((next,e)=>{
+      const end=instant(e.end);
+      return e.taskId && end>ms ? Math.min(next,end) : next;
+    },Infinity);
     const plans = store.listPlans().map(({id, version, goal, deadline, preferences, status, slots}) => ({
       id, version, goal, deadline, preferences, status,
       slots: slots.map(({key: _key, ...slot}) => ({
@@ -168,7 +187,7 @@ export async function openSession(profile: Profile, settings: Settings, data: st
           instant(e.start) < instant(slot.end) && instant(e.end) > instant(slot.start)),
       })),
     }));
-    return {...summary(), now: now(), scenario, fault: simulator.fault, messages: journal.messages(), plans, calendar: events,
+    return {...summary(), now: stamp, scenario, fault: simulator.fault, messages: journal.messages(), plans, calendar: events,
       revision, adjustments: adjustments.plans(), development: settings.development, tasks: simulator.tasks(), reviewTime:review.time(),
       preferences: store.getHardPreferences(), soft: store.getSoftStyleMemory().notes};
   }
@@ -201,10 +220,13 @@ export async function openSession(profile: Profile, settings: Settings, data: st
       if (!journal.seen(eventId)) {
         if (typeof input !== 'string' && adjustments.unresolved()) {
           local={kind:'adjustment',text:'请先核对未决日程，日历未变。'};
-        } else if (title && !adjustments.unresolved() && !/(?:今天|明天|后天|周[一二三四五六日天]|截止|\d[:：点]|\d{4}-\d{2})/.test(title)) {
+        } else if (title && !store.getMeta('planning_clarification') && !adjustments.unresolved() && !/(?:今天|明天|后天|周[一二三四五六日天]|截止|\d[:：点]|\d{4}-\d{2})/.test(title)) {
           simulator.saveTask({requestId: 'chat-'+createHash('sha256').update(eventId).digest('hex'), title});
           local={kind:'task',text:'已记下待排期任务「'+title+'」，日历未变。'};
-        } else if (typeof input==='string') local=adjustments.receive(input,eventId);
+        } else if (typeof input==='string') {
+          const overlap = /^(?:暂时不用|帮我调整)[。！!]?$/.test(input) ? journal.pendingOverlap() : undefined;
+          local=adjustments.receive(input,eventId,overlap);
+        }
         if (!local) await session.receive(event);
       }
       const reply = response as {card?:FeishuCardMessage; text?:string}|undefined;
@@ -222,6 +244,7 @@ export async function openSession(profile: Profile, settings: Settings, data: st
       journal.append(result, {traceId, offset, count:entries.length}, reply || local ? {
         input, eventId, confirmed: typeof input !== 'string' && input.action === 'confirm' && entries.some(e=>e.operation==='confirm'),
       } : undefined);
+      if (local) adjustments.delivered(eventId);
       span.setAttributes({
         'chronomind.proposal_id':plan?.id,'chronomind.version':plan?.version,
         'chronomind.writes':result.writes,'chronomind.verified':result.verified,
@@ -257,9 +280,9 @@ export async function openSession(profile: Profile, settings: Settings, data: st
       }
       changed();
     },
-    decide(id:string, eventId:string, action:'confirm'|'reject'|'verify') {
+    decide(id:string, eventId:string, action:'confirm'|'reject'|'verify'|'close') {
       if (journal.seen(eventId)) return;
-      const label={confirm:'确认调整',reject:'保持原计划',verify:'核对日历'}[action];
+      const label={confirm:'确认调整',reject:'保持原计划',verify:'核对日历',close:'已手动检查，结束核对'}[action];
       const started=performance.now();
       const reply=adjustments.decide(id,action);
       journal.append({runId:randomUUID(),at:now(),user:label,outcome:'adjustment',
@@ -267,7 +290,7 @@ export async function openSession(profile: Profile, settings: Settings, data: st
         {input:label,eventId});
       changed();
     },
-    updates: () => ({revision, now:now()}),
+    updates,
     runIds: journal.runIds,
     diagnosticRun(runId: string) {
       const result = journal.getRun(runId);

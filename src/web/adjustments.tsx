@@ -32,7 +32,7 @@ export function Examples({insert,disabled}:{insert:Insert; disabled:boolean}) {
 }
 
 const labels: Record<Adjustment['status'],string> = {
-  offered:'等待确认',rejected:'已拒绝',invalid:'已失效',writing:'写入中',unresolved:'结果未决',done:'已核对',
+  offered:'等待确认',rejected:'已拒绝',invalid:'已失效',writing:'写入中',unresolved:'结果未决',closed:'已手动结案',done:'已核对',
 };
 
 function interval(start:string,end:string) {
@@ -47,7 +47,8 @@ export function AdjustmentCard({change,mutate,busy,focus,insert,hasDraft,reply}:
   const waiting=status==='offered';
   const check=status==='unresolved'||status==='writing';
   const extend=items.find(t=>t.extend);
-  function decide(action:'confirm'|'reject'|'verify') {
+  function decide(action:'confirm'|'reject'|'verify'|'close') {
+    if (action==='close' && !window.confirm('已手动检查这组日程？未核实的项会保留记录，不计为成功，不补写。')) return;
     void mutate('/adjustments',{id,eventId:crypto.randomUUID(),action});
   }
   return <section className="proposal adjustment" aria-label="日程调整方案" data-adjustment-id={id}>
@@ -70,6 +71,7 @@ export function AdjustmentCard({change,mutate,busy,focus,insert,hasDraft,reply}:
       <button className="action primary" disabled={busy} onClick={()=>decide('confirm')}>确认调整</button>
     </footer>}
     {check && <footer className="row wrap"><small>只核对已发生的写入</small>
+      {status==='unresolved' && <button className="flat" disabled={busy} onClick={()=>decide('close')}>手动结案</button>}
       <button className="action outline" disabled={busy} onClick={()=>decide('verify')}>核对日历</button>
     </footer>}
   </section>;

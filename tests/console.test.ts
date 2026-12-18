@@ -58,7 +58,7 @@ test('CAL-03: manual calendar event invalidates v1, no writes until v2 is confir
   const {app, send, message, decide} = fixture();
   const state = await message(await send(), '后天 18:00 前准备演示');
   const {start, end} = state.plans[0].slots[0];
-  const blocked = await send('/'+state.id+'/calendar/events', {start, end, title: '会议'});
+  const blocked = await send('/'+state.id+'/calendar/events', {start, end, title: '会议', requestId: randomUUID()});
   expect(blocked.plans[0].slots[0].conflict).toBe(true);
   const next = await decide(state);
   expect(next.plans.map(p=>p.status)).toEqual(['invalid','offered']);

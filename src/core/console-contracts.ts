@@ -3,7 +3,7 @@ import type {CalendarEvent, HardPreferences} from './schemas.ts';
 
 export type ModelMode = 'mock' | 'flash' | 'pro';
 export type Fault = 'none' | 'reject' | 'lost' | 'lost-read';
-export type Proposal = Omit<Plan, 'base' | 'slots'> & {
+export type Proposal = Omit<Plan, 'base' | 'slots' | 'contextToken'> & {
   slots: (Omit<Slot, 'key'> & {conflict: boolean})[];
 };
 export type LocalEvent = CalendarEvent & {
@@ -23,7 +23,7 @@ export type ChangeItem = {
 };
 export type Adjustment = {
   id: string; reason: string; items: ChangeItem[];
-  status: 'writing'|'offered'|'rejected'|'invalid'|'done'|'unresolved';
+  status: 'writing'|'offered'|'rejected'|'invalid'|'done'|'unresolved'|'closed';
   createdAt: string; appliedIds?: string[];
 };
 export type TaskChange = {
@@ -43,6 +43,7 @@ export type Summary = {
 export type Exchange = {
   at?: string; kind?: 'review' | 'overlap' | 'task' | 'adjustment' | 'progress';
   adjustment?:string; reviewFrom?:string; reviewThrough?:string; resolved?: boolean;
+  overlapReply?: {runId:string; answer:string};
   runId: string; user: string; text: string; proposal?: string;
   elapsedMs: number; writes: number; verified: number; model?: string; outcome: string;
 };

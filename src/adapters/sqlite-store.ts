@@ -134,6 +134,9 @@ CREATE TABLE IF NOT EXISTS preference_proposals (
 `;
 
 export interface ControlPlaneStore {
+  /** Synchronous changes to control state and its pending delivery must commit together. */
+  atomic<T>(operation: () => T): T;
+  clearMeta(key: string): void;
   latestPlan(): Plan | undefined;
   listPlans(): Plan[];
   savePlan(plan: Plan): void;
@@ -432,6 +435,8 @@ export function openControlPlaneStore(
       return db.prepare('SELECT entry_json FROM planning_replay ORDER BY seq LIMIT ? OFFSET ?').all(count, offset)
         .map(row => JSON.parse(String(row.entry_json)) as Replay);
     },
+    atomic: runTx,
+    clearMeta(key) { db.prepare('DELETE FROM schema_meta WHERE key=?').run(key); },
     getMeta,
     setMeta,
     recordInboundEventOnce,

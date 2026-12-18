@@ -18,7 +18,7 @@ export interface CreateStudyEventInput {
 
 /** PR A cannot mutate existing events or select the calendar at call time. */
 export interface PlanningCalendar {
-  readonly contextToken?: () => string;
+  readonly contextToken?: () => {tasks:string;soft:string};
   readonly studyCalendarId: string;
   listPrimaryBusy(window: CalendarTimeWindow): Promise<BusyInterval[]>;
   listStudyEvents(window: CalendarTimeWindow): Promise<CalendarEvent[]>;

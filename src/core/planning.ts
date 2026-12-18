@@ -40,7 +40,7 @@ export type Plan = {
   deadline: string;
   preferences: HardPreferences;
   base: HardPreferences;
-  contextToken?: string;
+  contextToken?: {tasks:string;soft:string};
   slots: Slot[];
   status: 'offered' | 'invalid' | 'writing' | 'unresolved' | 'partial' | 'failed' | 'closed' | 'done';
 };

@@ -1,5 +1,4 @@
 import type {FastifyInstance} from 'fastify';
-import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {instant, nowInDefaultZone, range} from '../../core/calendar-time.ts';
 import {ConsoleError, type ConsoleSession} from './sessions.ts';
@@ -27,7 +26,7 @@ export function installPersonalRoutes(app:FastifyInstance, path:string, get:(par
   });
   app.post(path+'/adjustments', async req=>{
     const s=get(req.params);
-    const data=z.strictObject({id:z.uuid(),eventId,action:z.enum(['confirm','reject','verify'])}).parse(req.body);
+    const data=z.strictObject({id:z.uuid(),eventId,action:z.enum(['confirm','reject','verify','close'])}).parse(req.body);
     return s.serial(()=>{ s.decide(data.id,data.eventId,data.action); return s.snapshot(); });
   });
   app.post(path+'/overlap',async req => {
@@ -54,9 +53,6 @@ export function installPersonalRoutes(app:FastifyInstance, path:string, get:(par
     const s = get(req.params);
     const data = z.union([
       z.strictObject({...ref, action:z.enum(['delete','restore'])}),
-      // Old Console clients sent a create-only body without action or revision.
-      z.strictObject({title:label,start:z.string(),end:z.string()})
-        .transform(data=>({...data,action:'save' as const,requestId:randomUUID()})),
       z.strictObject({action:z.literal('save').default('save'), requestId:eventId,
         id:eventId.optional(),version:ref.version.optional(),title:label.optional(),start:z.string().optional(),end:z.string().optional(),
         locked:z.boolean().optional(),parallel:z.boolean().optional(),taskId:eventId.nullable().optional(),newTask:label.optional()}),

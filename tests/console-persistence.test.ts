@@ -1,32 +1,6 @@
 import {randomUUID} from 'node:crypto';
-import {mkdtempSync, rmSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {expect, onTestFinished, test} from 'vitest';
-import type {SessionState, Summary} from '../src/core/console-contracts.ts';
-import {createConsole} from '../src/runtime/console/routes.ts';
-
-function fixture() {
-  const dataDir = mkdtempSync(join(tmpdir(),'cm-restart-'));
-  const start = (development: boolean) => createConsole({
-    development, dataDir, diagnostics:development, log:()=>{},
-    env:development ? {} : {DEEPSEEK_API_KEY:'test-no-network',DEEPSEEK_BASE_URL:'http://127.0.0.1:1'},
-  });
-  let app = start(true);
-  onTestFinished(async () => {
-    await app.close();
-    rmSync(dataDir,{recursive:true,force:true});
-  });
-  async function send<T=SessionState>(suffix:string, payload?:object, method:'GET'|'POST'|'PATCH'=payload?'POST':'GET', status=200) {
-    const response = await app.inject({url:'/api/console/sessions'+suffix,method,payload});
-    expect(response.statusCode,response.body).toBe(status);
-    return response.json<T>();
-  }
-  return {
-    send, list:()=>send<Summary[]>(''),
-    restart:async (development=true)=>{await app.close(); app=start(development); await app.ready();},
-  };
-}
+import {expect, test} from 'vitest';
+import {at, day, fixture} from './console-fixture.ts';
 
 test('REC-02 / REC-04: recover pending receipt from independent calendar without resubmitting writes',async()=>{
   const {send,restart}=fixture();
@@ -53,6 +27,7 @@ test('REC-03: after a progress change and restart an old proposal cannot create 
   const {send,restart}=fixture();
   const initial=await send('',{});
   const path='/'+initial.id;
+  await send(path+'/clock',{change:at('09:00')},'PATCH');
   const message={text:'有空研究一下 MCP 协议',eventId:randomUUID()};
   const task=(await send(path+'/messages',message)).tasks[0];
   const plan=(await send(path+'/messages',{text:'明天 18:00 前准备演示',eventId:randomUUID()})).plans[0];
@@ -110,22 +85,6 @@ test('REC-05: simulated clock and delivery survive restart, coalesce overdue dat
   expect((await send(path)).now).toBe(due.now);
 });
 
-const at=(time:string)=>'2026-12-15T'+time+':00+08:00';
-async function day() {
-  const f=fixture();
-  const path='/'+(await f.send('',{})).id;
-  const post=(suffix:string,payload:object)=>f.send(path+suffix,payload);
-  const say=(text:string)=>post('/messages',{text,eventId:randomUUID()});
-  const advance=(change:string)=>f.send(path+'/clock',{change},'PATCH');
-  const decide=(id:string,action='confirm',eventId=randomUUID())=>post('/adjustments',{eventId,id,action});
-  const add=(title:string,a:string,b:string,extra:object={})=>post('/calendar/events',{
-    requestId:randomUUID(),action:'save',title,start:at(a),end:at(b),...extra,
-  });
-  await advance(at('09:00'));
-  await f.send(path+'/preferences',{quietHours:{start:'23:00',end:'08:30'},dailyCapMinutes:210,
-    slotMaxMinutes:75,bufferMinutes:15,notes:[]},'PATCH');
-  return {...f,post,say,advance,decide,add,path};
-}
 
 test('DAY-02, REVIEW-01/02, PLAN-01: whole day, consent, independent task progress and receipt recovery',async()=>{
   const {send,restart,path,post,say,advance,decide,add}=await day();

@@ -3,7 +3,7 @@ import {join} from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
 import {openConsoleDatabase} from './sqlite-store.ts';
 import {DEFAULT_TIME_ZONE, instant, nowInDefaultZone, range} from '../core/calendar-time.ts';
-import {fitsAdjustment} from '../core/adjustment-rules.ts';
+import {fitsAdjustment, type AdjustmentConstraint} from '../core/adjustment-rules.ts';
 import type {CalendarTimeWindow, CreateStudyEventInput} from '../core/ports.ts';
 import type {CalendarEvent, HardPreferences} from '../core/schemas.ts';
 import type {Adjustment, Agenda, CalendarChange, ChangeItem, LocalEvent, LocalTask, TaskChange} from '../core/console-contracts.ts';
@@ -16,6 +16,28 @@ type Move = {
   start: string; end: string; effort: 'light' | 'deep';
 };
 type Approval = {move: Move; preferences: HardPreferences};
+type Constraints = ReadonlyMap<string, AdjustmentConstraint>;
+type AdjustmentRef = Pick<LocalEvent, 'id' | 'version' | 'taskId'>;
+
+// Older receipts stored the IDs alone. Their original request also records
+// each previous version, and a creation always starts at revision one.
+function adjustmentRefs(result: string, items: ChangeItem[]) {
+  const refs: (AdjustmentRef | string)[] = JSON.parse(result);
+  if (!Array.isArray(refs) || !refs.length || refs.length !== items.length) throw new CalendarError('调整回执不完整');
+  return refs.map((ref, i) => {
+    const item = items[i];
+    const version = (item.version ?? 0) + 1;
+    const createdTask = !item.id && !item.taskId && !!item.parallelWith;
+    const legacy = typeof ref === 'string';
+    const saved = legacy ? {id: ref, version, taskId: item.taskId} : ref;
+    if (!saved?.id || (item.id && saved.id !== item.id) || saved.version !== version ||
+        (createdTask ? !legacy && !saved.taskId : saved.taskId !== item.taskId)) {
+      throw new CalendarError('调整回执与原请求不一致');
+    }
+    // Only legacy parallel creations lack an independently recorded task ID.
+    return {...saved, legacyTask: legacy && createdTask};
+  });
+}
 
 const schema = `
   CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, payload TEXT NOT NULL);
@@ -51,8 +73,8 @@ function interval(start?: string, end?: string) {
   }
 }
 
-// The calendar is a separate source of truth from the planning ledger. Replaying an
-// acknowledged request returns the original identity, never the old event contents.
+// The calendar is a separate source of truth from the planning ledger.
+// Replaying an acknowledged request never changes the current event.
 export function openLocalCalendar(dataDir: string, now: () => number) {
   const db = openConsoleDatabase(join(dataDir, 'calendar.sqlite'));
   try {
@@ -97,13 +119,14 @@ export function openLocalCalendar(dataDir: string, now: () => number) {
   function writeTask(input: Omit<TaskChange, 'requestId'>, newId?: string): string {
     const old = input.id === undefined ? undefined : getTask(input.id);
     checkVersion(input, old);
+    const progress = input.progress ?? old?.progress ?? 'unknown';
     const task: Task = {
       id: old?.id ?? newId ?? randomUUID(), version: (old?.version ?? 0) + 1,
       title: input.title.trim(), goal: input.goal === null ? undefined : input.goal?.trim() ?? old?.goal,
-      progress: input.progress ?? old?.progress ?? 'unknown',
-      remainingWork: input.progress==='done' || input.remainingMinutes===null ? undefined : input.remainingWork ?? old?.remainingWork,
+      progress,
+      remainingWork: progress === 'done' || input.remainingMinutes === null ? undefined : input.remainingWork ?? old?.remainingWork,
       actualMinutes: input.actualMinutes === null ? undefined : input.actualMinutes ?? old?.actualMinutes,
-      remainingMinutes: input.remainingMinutes === null ? undefined : input.remainingMinutes ?? old?.remainingMinutes,
+      remainingMinutes: progress === 'done' ? 0 : input.remainingMinutes === null ? undefined : input.remainingMinutes ?? old?.remainingMinutes,
     };
     if (!task.title) throw new CalendarError('请填写任务名称');
     if (old) {
@@ -195,11 +218,10 @@ export function openLocalCalendar(dataDir: string, now: () => number) {
     return {id};
   }
 
-  function prepare(item: ChangeItem, updatedAt: string): LocalEvent {
+  function prepare(item: ChangeItem, updatedAt: string, task: Task | undefined): LocalEvent {
     const times = interval(item.start, item.end);
     const old = item.id === undefined ? undefined : current(item.id);
     checkVersion(item, old);
-    const task = item.taskId === undefined ? undefined : getTask(item.taskId);
     if (task?.version !== item.taskVersion || task?.progress === 'done') throw new CalendarError('任务进度已变化');
     if (old) {
       if (old.deleted || old.locked) throw new CalendarError('不能更改已删除或已锁定的日程');
@@ -220,44 +242,71 @@ export function openLocalCalendar(dataDir: string, now: () => number) {
 
   // Event versions, new parallel tasks and the ordered receipt share one commit.
   // A rejected chain cannot leave behind a partial move or orphaned task.
-  function applyAdjustment(plan: Adjustment, approvalId: string, prefs: HardPreferences): string[] {
+  function applyAdjustment(plan: Adjustment, approvalId: string, prefs: HardPreferences, constraints: Constraints): string[] {
     if (plan.status !== 'writing' || approvalId !== plan.id || !plan.items.length) {
       throw new CalendarError('需要确认最新的具体改期方案');
     }
     const result = once('adjustment', plan.id, plan.items, () => {
       const at = now();
-      const changes = plan.items.map(item => prepare(item, nowInDefaultZone(at)));
+      const updatedAt = nowInDefaultZone(at);
+      const tasks = plan.items.map(item => item.taskId === undefined ? undefined : getTask(item.taskId));
+      const changes = plan.items.map((item, i) => prepare(item, updatedAt, tasks[i]));
       const ids = new Set(changes.map(e => e.id));
       if (ids.size !== changes.length) throw new CalendarError('同一日程不能重复调整');
       const final = events().filter(e => !e.deleted && !ids.has(e.id)).concat(changes);
       for (const [index, item] of plan.items.entries()) {
         const others = final.filter(e => e.id !== changes[index].id);
-        if (!fitsAdjustment(item, others, at, prefs)) throw new CalendarError('日程冲突或不符合时间约束');
+        const task = tasks[index];
+        const goal = task && constraints.get(task.id);
+        if (!fitsAdjustment(item, others, at, prefs, {task, goal, items: plan.items})) {
+          throw new CalendarError('日程冲突或不符合时间约束');
+        }
       }
-      return JSON.stringify(changes.map(record));
+      changes.forEach(record);
+      return JSON.stringify(changes.map(({id, version, taskId}) => ({id, version, taskId})));
     });
-    return JSON.parse(result);
+    return adjustmentRefs(result, plan.items).map(ref => ref.id);
+  }
+
+  function adjustmentReceipt(id: string) {
+    const row = db.prepare("SELECT request,result_id FROM receipts WHERE scope='adjustment' AND request_id=?").get(id);
+    if (!row) return;
+    const items: ChangeItem[] = JSON.parse(String(row.request));
+    return adjustmentRefs(String(row.result_id), items);
   }
 
   function findAdjustment(id: string): string[] | undefined {
-    const row = db.prepare("SELECT result_id FROM receipts WHERE scope='adjustment' AND request_id=?").get(id);
-    return row ? JSON.parse(String(row.result_id)) : undefined;
+    return adjustmentReceipt(id)?.map(ref => ref.id);
   }
 
-  // A receipt identifies the affected events. Always read their current state back independently.
+  // A later manual edit or deletion must not hide what this transaction committed.
   function readAdjustment(id: string): LocalEvent[] | undefined {
-    return findAdjustment(id)?.map(eventId => publicEvent(current(eventId)));
+    const receipt = adjustmentReceipt(id);
+    if (!receipt) return;
+    const read = db.prepare('SELECT payload FROM events WHERE id=? AND version=?');
+    return receipt.map(ref => {
+      const row = read.get(ref.id, ref.version);
+      if (!row) throw new CalendarError('找不到调整时的日程版本');
+      const event: LocalEvent = JSON.parse(String(row.payload));
+      if (event.id !== ref.id || event.version !== ref.version ||
+          (ref.legacyTask ? !event.taskId : event.taskId !== ref.taskId)) {
+        throw new CalendarError('日程历史与调整回执不一致');
+      }
+      return publicEvent(event);
+    });
   }
 
-  function move(request: Move, approval: Approval | undefined, prefs: HardPreferences) {
+  function move(request: Move, approval: Approval | undefined, prefs: HardPreferences, constraints: Constraints) {
     if (!approval || !isDeepStrictEqual(request, approval.move) || !isDeepStrictEqual(prefs, approval.preferences)) {
       throw new CalendarError('需要确认最新的具体改期方案');
     }
     once('agent', request.requestId, request, () => {
       const old = current(request.id);
       const item = {...request, taskId: old.taskId, title: old.title, fromStart: old.start, fromEnd: old.end};
-      const event = prepare(item, timestamp());
-      if (!fitsAdjustment(item, events(), now(), prefs)) throw new CalendarError('日程冲突或不符合时间约束');
+      const task = old.taskId === undefined ? undefined : getTask(old.taskId);
+      const event = prepare(item, timestamp(), task);
+      const goal = task && constraints.get(task.id);
+      if (!fitsAdjustment(item, events(), now(), prefs, {task, goal})) throw new CalendarError('日程冲突或不符合时间约束');
       return record(event);
     });
   }
