@@ -10,11 +10,6 @@ import type {CalendarEvent, HardPreferences} from '../core/schemas.ts';
 import type {Adjustment, Agenda, CalendarChange, ChangeItem, LocalEvent, LocalTask, TaskChange} from '../core/console-contracts.ts';
 
 type Task = Omit<LocalTask, 'pending'>;
-type Move = {
-  requestId: string; id: string; version: number; taskVersion?: number;
-  start: string; end: string; effort: 'light' | 'deep';
-};
-type Approval = {move: Move; preferences: HardPreferences};
 type Constraints = ReadonlyMap<string, AdjustmentConstraint>;
 type AdjustmentRef = Pick<LocalEvent, 'id' | 'version' | 'taskId'>;
 
@@ -295,21 +290,6 @@ export function openLocalCalendar(dataDir: string, now: () => number) {
     });
   }
 
-  function move(request: Move, approval: Approval | undefined, prefs: HardPreferences, constraints: Constraints) {
-    if (!approval || !isDeepStrictEqual(request, approval.move) || !isDeepStrictEqual(prefs, approval.preferences)) {
-      throw new CalendarError('需要确认最新的具体改期方案');
-    }
-    once('agent', request.requestId, request, () => {
-      const old = current(request.id);
-      const item = {...request, taskId: old.taskId, title: old.title, fromStart: old.start, fromEnd: old.end};
-      const task = old.taskId === undefined ? undefined : getTask(old.taskId);
-      const event = prepare(item, timestamp(), task);
-      const goal = task && constraints.get(task.id);
-      if (!fitsAdjustment(item, events(), now(), prefs, {task, goal})) throw new CalendarError('日程冲突或不符合时间约束');
-      return record(event);
-    });
-  }
-
   function windowEvents(window: CalendarTimeWindow) {
     const [a, b] = range(window.startIso, window.endIso);
     return events().filter(e => !e.deleted && instant(e.start) < b && instant(e.end) > a);
@@ -333,7 +313,7 @@ export function openLocalCalendar(dataDir: string, now: () => number) {
       once('task', input.requestId, input, () => writeTask(input));
     },
     change(input: CalendarChange) { change(input); },
-    move, applyAdjustment, findAdjustment, readAdjustment, saveProgress,
+    applyAdjustment, findAdjustment, readAdjustment, saveProgress,
     fixtures: {
       seedPrimaryEvent({id, title, start, end}: Omit<CalendarEvent, 'calendarId'>) {
         change({requestId: 'seed:' + id, action: 'save', title, start, end}, id);

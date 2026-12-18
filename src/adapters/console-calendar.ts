@@ -54,7 +54,7 @@ export function consoleCalendar(dataDir: string, now: () => number) {
     },
   };
   return {
-    actual: actual.fixtures, port, agent, change: actual.change, saveTask: actual.saveTask, move: actual.move,
+    actual: actual.fixtures, port, agent, change: actual.change, saveTask: actual.saveTask,
     history: actual.history, agenda: actual.agenda, tasks: actual.tasks, close: actual.close,
     arm(value: Fault) {fault=value}, get fault() {return fault},
   };

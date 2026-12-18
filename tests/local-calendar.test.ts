@@ -160,40 +160,13 @@ test('REC-01/02: lost receipt and failed read leave one independently verifiable
   expect(fresh.history(created.id)).toHaveLength(2);
 });
 
-test('AUTH-01/03: only exact, fresh approved moves of unlocked events are accepted by the agent port', () => {
-  const {calendar, restart} = fixture();
-  calendar.change(create);
-  const [event] = calendar.agenda().events;
-  const prefs = DEFAULT_HARD_PREFERENCES;
-  const request = {requestId: 'agent', id: event.id, ...second, version: 1, effort: 'deep' as const};
-  const approval = {move: request, preferences: prefs};
-  const constraints = new Map();
-  expect(() => calendar.move(request, approval, prefs, constraints)).toThrow(CalendarError);
-  calendar.change({action: 'save', id: event.id, version: 1, requestId: 'unlock', locked: false});
-  expect(() => calendar.move(request, approval, prefs, constraints)).toThrow(CalendarError);
-  const move = {...request, version: 2};
-  const confirmed = {...approval, move};
-  expect(() => calendar.move(move, undefined, prefs, constraints)).toThrow(CalendarError);
-  expect(() => calendar.move(move, approval, prefs, constraints)).toThrow(CalendarError);
-  expect(() => calendar.move(move, confirmed, {...prefs, dailyCapMinutes: 60}, constraints)).toThrow(CalendarError);
-  const quiet = {...move, start: at('23:00'), end: at('23:30')};
-  expect(() => calendar.move(quiet, {...confirmed, move: quiet}, prefs, constraints)).toThrow(CalendarError);
-  calendar.change({...create, ...second, requestId: 'meeting'});
-  expect(() => calendar.move(move, confirmed, prefs, constraints)).toThrow(CalendarError);
-  const free = {...move, start: at('11:30'), end: at('12:00')};
-  const accepted = {...confirmed, move: free};
-  calendar.move(free, accepted, prefs, constraints);
-  const fresh = restart();
-  fresh.move(free, accepted, prefs, constraints);
-  expect(fresh.history(event.id)).toHaveLength(3);
-  expect(fresh.history(event.id)[2]).toMatchObject({id: event.id, source: 'user', start: free.start, end: free.end});
-  expect(fresh.port).not.toHaveProperty('deleteStudyEvent');
-});
-
 test('AUTH-01/03: the replanning agent receives no edit, delete, restore or lock capability', () => {
   const {calendar} = fixture();
   expect(Object.keys(calendar.agent).sort()).toEqual([
     'agenda', 'applyAdjustment', 'findAdjustment', 'history', 'readAdjustment', 'saveProgress', 'tasks',
+  ]);
+  expect(Object.keys(calendar.port).sort()).toEqual([
+    'createStudyEvent', 'listPrimaryBusy', 'listStudyEvents', 'studyCalendarId',
   ]);
 });
 
@@ -220,13 +193,13 @@ test('CAL-03/REC-03: task progress invalidates a previously approved move, task-
   expect(await calendar.port.listStudyEvents(window)).toHaveLength(1);
   expect(await calendar.port.listPrimaryBusy(window)).toEqual([]);
   const preferences = DEFAULT_HARD_PREFERENCES;
-  const move = {id: event.id, version: 1, taskVersion: task.version, requestId: 'move', ...second, effort: 'deep' as const};
+  const approved = proposal(shift(event, '10:30', '11:00'));
   const patch = {requestId: 'progress', id: task.id, title: task.title, version: task.version,
     progress: 'partial' as const, remainingMinutes: 15};
   calendar.saveTask(patch);
   calendar.saveTask(patch);
   expect(calendar.tasks()[0].version).toBe(2);
-  expect(() => calendar.move(move, {move, preferences}, preferences, new Map())).toThrow(CalendarError);
+  expect(() => calendar.agent.applyAdjustment(approved, approved.id, preferences, new Map())).toThrow('任务进度已变化');
   expect(calendar.history(event.id)).toEqual([event]);
   calendar.change({id: event.id, version: 1, action: 'save', taskId: null, requestId: 'unlink'});
   expect(await calendar.port.listStudyEvents(window)).toEqual([]);
@@ -284,8 +257,6 @@ test('CAL-02/03: direct moves are stale once the original slot has started, even
   const [event] = calendar.agenda().events;
   const item = shift(event,'10:30','11:00');
   const prefs = DEFAULT_HARD_PREFERENCES;
-  const move = {...item, id:event.id, version:event.version, requestId:'direct'};
-  expect(() => calendar.move(move, {move, preferences:prefs}, prefs, new Map())).toThrow(CalendarError);
   expect(() => calendar.agent.applyAdjustment(proposal(item),'p1',prefs,new Map())).toThrow(CalendarError);
   expect(calendar.history(event.id)).toEqual([event]);
   expect(calendar.agent.findAdjustment('p1')).toBeUndefined();
@@ -303,9 +274,6 @@ test('CAL-03: adjustment commit rechecks deadline, goal preferences and actual t
   expect(() => apply({...goal, deadline:at('10:59')})).toThrow(CalendarError);
   expect(() => apply({...goal, preferences:{...prefs, slotMinMinutes:35}})).toThrow(CalendarError);
   expect(() => apply(goal,{...item, effort:'light'})).toThrow(CalendarError);
-  const move = {...item, id:event.id, version:event.version, requestId:'direct'};
-  const earlier = new Map([[event.taskId!, {...goal, deadline:at('10:59')}]]);
-  expect(() => calendar.move(move, {move, preferences:prefs}, prefs, earlier)).toThrow(CalendarError);
   expect(calendar.history(event.id)).toEqual([event]);
   expect(calendar.agent.findAdjustment('p1')).toBeUndefined();
   expect(apply(goal)).toEqual([event.id]);
