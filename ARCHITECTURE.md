@@ -19,7 +19,7 @@
 | L2 [控制面](src/control-plane/) | 规划会话、确认、写入复核、异常核对与唤醒处理 | [规划会话](src/control-plane/planning-session.ts)、[定时任务](src/control-plane/foundation-agent.ts) |
 | L3 [运行时](src/runtime/) | 入口、资源生命周期、请求路由与会话隔离 | [宿主](src/runtime/host.ts)、[Console 路由](src/runtime/console/routes.ts) |
 
-[前端](src/web/)通过 HTTP 与服务端通信，只共享 [Console 契约](src/core/console-contracts.ts)。分层、循环引用和前后端隔离由[依赖规则](.dependency-cruiser.mjs)检查，SQLite 入口和前端导入 Node.js 内置模块的限制见 [ESLint](eslint.config.mjs)。
+[前端](src/web/)通过 HTTP 与服务端通信，只共享 [Console 契约](src/core/console-contracts.ts)。分层、循环引用、前后端隔离和飞书通道边界由[依赖规则](.dependency-cruiser.mjs)检查。只有飞书入口能引用飞书适配器，只有该适配器能引用飞书 SDK。SQLite 入口和前端导入 Node.js 内置模块的限制见 [ESLint](eslint.config.mjs)。
 
 ## Console 本地网页工作台
 

@@ -3,6 +3,9 @@ const L0 = '^src/core/';
 const L1 = '^src/adapters/';
 const L2 = '^src/control-plane/';
 const L3 = '^src/runtime/';
+const FEISHU_ADAPTER = '^src/adapters/feishu\\.ts$';
+// Resolved from node_modules, or the bare name if the package cannot be resolved.
+const FEISHU_SDK = '(^|/)node_modules/@larksuiteoapi/|^@larksuiteoapi/';
 
 export default {
   forbidden: [
@@ -33,6 +36,22 @@ export default {
       comment: 'L2 (src/control-plane) must not import L3 (src/runtime) modules.',
       from: {path: L2},
       to: {path: L3},
+    },
+    {
+      name: 'feishu-adapter-only-from-feishu-entry',
+      severity: 'error',
+      comment:
+        'Feishu is an optional channel. Core, other adapters, the planning control plane and the Console use the ' +
+        'channel-neutral planning contract. Only the Feishu entry wires in the Feishu adapter.',
+      from: {path: '^src/', pathNot: '^src/runtime/feishu-server\\.ts$'},
+      to: {path: FEISHU_ADAPTER},
+    },
+    {
+      name: 'feishu-sdk-only-in-feishu-adapter',
+      severity: 'error',
+      comment: 'Only the Feishu adapter may import the Feishu SDK.',
+      from: {path: '^src/', pathNot: FEISHU_ADAPTER},
+      to: {path: FEISHU_SDK},
     },
     {
       name: 'server-no-web-import',
