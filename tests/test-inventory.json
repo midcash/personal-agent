@@ -141,13 +141,11 @@
   "tests/sqlite-store.test.ts > ControlPlaneStore (SQLite dedup and preferences) > a new store skips retired tables, and an older store keeps them, their rows and its dedup records",
   "tests/sqlite-store.test.ts > ControlPlaneStore (SQLite dedup and preferences) > duplicate deliveries do not evict or refresh distinct Feishu events across restarts",
   "tests/telemetry.test.ts > OpenTelemetry GenAI & Langfuse/Phoenix adapter > Console model requests use the explicit run parent without installing a global provider",
-  "tests/telemetry.test.ts > OpenTelemetry GenAI & Langfuse/Phoenix adapter > captures standard gen_ai.* semantic span attributes in memory mode",
-  "tests/telemetry.test.ts > OpenTelemetry GenAI & Langfuse/Phoenix adapter > manual spans propagate the original error without recording private exception data",
   "tests/telemetry.test.ts > OpenTelemetry GenAI & Langfuse/Phoenix adapter > model spans follow stream completion, preserve cache accounting and omit provider errors",
   "tests/telemetry.test.ts > OpenTelemetry GenAI & Langfuse/Phoenix adapter > official Langfuse Cloud origins select regional ingestion without treating custom roots as Langfuse",
   "tests/telemetry.test.ts > OpenTelemetry GenAI & Langfuse/Phoenix adapter > real OTLP HTTP exporter posts to trace paths exactly once and isolates backend headers",
   "tests/telemetry.test.ts > OpenTelemetry GenAI & Langfuse/Phoenix adapter > rejects partial Langfuse credentials only when exporting to Langfuse",
-  "tests/telemetry.test.ts > OpenTelemetry GenAI & Langfuse/Phoenix adapter > resolves the Langfuse Cloud v4 trace URL with a secret and project ID",
+  "tests/telemetry.test.ts > OpenTelemetry GenAI & Langfuse/Phoenix adapter > resolves the Langfuse Cloud v4 trace endpoint and headers from a secret and project ID",
   "tests/telemetry.test.ts > OpenTelemetry GenAI & Langfuse/Phoenix adapter > supports custom OTLP endpoint (such as local Arize Phoenix) without Langfuse credentials",
-  "tests/telemetry.test.ts > OpenTelemetry GenAI & Langfuse/Phoenix adapter > switching endpoints also switches trace links and never forwards Langfuse headers to a collector"
+  "tests/telemetry.test.ts > OpenTelemetry GenAI & Langfuse/Phoenix adapter > switching endpoints follows the new endpoint and never forwards Langfuse headers to a collector"
 ]
