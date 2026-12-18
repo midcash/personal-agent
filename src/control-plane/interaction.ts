@@ -23,6 +23,8 @@ const InteractionSchema = z.strictObject({
   shift: z.strictObject({eventId: id, version: z.int(), taskVersion: z.int().optional()}).nullable(),
   /** Overlap prompts awaiting an answer. They coexist with any proposal and are answered first. */
   overlaps: z.array(z.strictObject({runId: id, eventId: id})),
+  /** The assistant's last unanswered question and the tasks it asked about. The next interpreted turn answers it. */
+  focus: z.strictObject({question: z.string(), tasks: z.array(id)}).nullable().default(null),
 });
 export type Interaction = z.infer<typeof InteractionSchema>;
 
@@ -30,7 +32,7 @@ export type Interaction = z.infer<typeof InteractionSchema>;
 export function interactionState(store: Pick<ControlPlaneStore, 'getMeta' | 'setMeta'>) {
   function read(): Interaction {
     const raw = store.getMeta(KEY);
-    if (!raw) return {goal: null, review: null, shift: null, overlaps: []};
+    if (!raw) return {goal: null, review: null, shift: null, overlaps: [], focus: null};
     return InteractionSchema.parse(JSON.parse(raw));
   }
   return {

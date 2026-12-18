@@ -5,9 +5,10 @@ import {describe, expect, test} from 'vitest';
 import fc from 'fast-check';
 import {consoleCalendar} from '../src/adapters/console-calendar.ts';
 import {CalendarError} from '../src/core/calendar-port.ts';
+import {compatibleParallel} from '../src/core/adjustment-rules.ts';
 import {DEFAULT_HARD_PREFERENCES, type HardPreferences} from '../src/core/schemas.ts';
 import type {
-  Adjustment, CalendarChange, ChangeItem, Fault, LocalEvent, LocalTask, TaskChange,
+  Adjustment, CalendarChange, ChangeItem, Fault, LocalEvent, LocalTask, ParallelFit, TaskChange,
 } from '../src/core/console-contracts.ts';
 import {pbtParams} from './pbt-config.ts';
 
@@ -322,8 +323,17 @@ const createStudy = fc.record({title: titleArb, at: gridArb, steps: stepsArb, ta
 type ItemSpec =
   | {kind: 'move'; pick: number; movable: boolean; at: number; steps: number; effort: 'deep' | 'light'; stale: 'none' | 'version' | 'taskVersion' | 'from' | 'title'}
   | {kind: 'continue'; pick: number; at: number; steps: number; effort: 'deep' | 'light'; stale: 'none' | 'taskVersion'}
-  | {kind: 'parallel'; pick: number; enabled: boolean; offset: number; steps: number; effort: 'deep' | 'light'; title: string};
+  | {kind: 'parallel'; pick: number; enabled: boolean; offset: number; steps: number; effort: 'deep' | 'light'; title: string;
+    fit?: ParallelFit};
 const effortArb = fc.constantFrom('deep' as const, 'light' as const);
+// The model's classification. Mostly a pair the matrix admits, sometimes any pair or none at all.
+const fitArb: fc.Arbitrary<ParallelFit | undefined> = fc.oneof(
+  {weight: 3, arbitrary: fc.constantFrom<ParallelFit>({host: 'seated', activity: 'reading'}, {host: 'seated', activity: 'listening'},
+    {host: 'walking', activity: 'listening'})},
+  {weight: 2, arbitrary: fc.record({host: fc.constantFrom('seated' as const, 'walking' as const, 'other' as const),
+    activity: fc.constantFrom('listening' as const, 'reading' as const, 'other' as const)})},
+  {weight: 1, arbitrary: fc.constant(undefined)},
+);
 const itemArb: fc.Arbitrary<ItemSpec> = fc.oneof(
   {weight: 4, arbitrary: fc.record({kind: fc.constant('move' as const), pick: fc.nat(), movable: fc.boolean(), at: gridArb, steps: fc.integer({min: 1, max: 8}),
     effort: effortArb, stale: fc.constantFrom('none' as const, 'none' as const, 'none' as const, 'version' as const,
@@ -331,7 +341,7 @@ const itemArb: fc.Arbitrary<ItemSpec> = fc.oneof(
   {weight: 1, arbitrary: fc.record({kind: fc.constant('continue' as const), pick: fc.nat(), at: gridArb, steps: fc.integer({min: 1, max: 8}),
     effort: effortArb, stale: fc.constantFrom('none' as const, 'none' as const, 'taskVersion' as const)})},
   {weight: 1, arbitrary: fc.record({kind: fc.constant('parallel' as const), pick: fc.nat(), enabled: fc.boolean(), offset: fc.integer({min: 0, max: 4}),
-    steps: fc.integer({min: 1, max: 4}), effort: effortArb, title: fc.constantFrom('阅读', '背单词', '开会')})},
+    steps: fc.integer({min: 1, max: 4}), effort: effortArb, title: fc.constantFrom('阅读', '背单词', '开会'), fit: fitArb})},
 );
 
 function buildItem(m: Model, spec: ItemSpec): ChangeItem | undefined {
@@ -351,7 +361,8 @@ function buildItem(m: Model, spec: ItemSpec): ChangeItem | undefined {
   const event = events[spec.pick % events.length];
   if (spec.kind === 'parallel') {
     const start = Date.parse(event.start) + spec.offset * 15 * MINUTE;
-    return {title: spec.title, effort: spec.effort, parallelWith: event.id, start: iso(start), end: iso(start + spec.steps * 15 * MINUTE)};
+    return {title: spec.title, effort: spec.effort, parallelWith: event.id, start: iso(start), end: iso(start + spec.steps * 15 * MINUTE),
+      ...spec.fit ? {fit: spec.fit} : {}};
   }
   const task = event.taskId === undefined ? undefined : m.tasks.get(event.taskId);
   return {
@@ -411,6 +422,8 @@ function checkCommitted(m: Model, before: Model['events'], items: ChangeItem[], 
       // CAL-06: only inside an enabled, live host. The host itself does not move.
       host = active.find(e => e.id === item.parallelWith);
       expect(host?.parallel).toBe(true);
+      // Only a classified pair the matrix admits.
+      expect(!!item.fit && compatibleParallel(item.fit, item.effort)).toBe(true);
       expect(a >= Date.parse(host!.start) && b <= Date.parse(host!.end)).toBe(true);
     }
     for (const other of active) {

@@ -2,7 +2,13 @@ import {randomUUID} from 'node:crypto';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {expect, test} from 'vitest';
-import {at, day, fixture} from './console-fixture.ts';
+import {at, day, eventRef, fixture, taskRef} from './console-fixture.ts';
+import type {TurnInput} from '../src/core/turn-intent.ts';
+
+const moveTomorrow = (title:string, time:string) => (input:TurnInput) =>
+  ({kind:'shift', event:eventRef(input,title), day:'明天', time});
+const progress = (...items:[string,string,object?][]) => (input:TurnInput) =>
+  ({kind:'progress', items:items.map(([title,quote,fields={}])=>({task:taskRef(input,title),quote,...fields}))});
 
 test('REC-02 / REC-04: recover pending receipt from independent calendar without resubmitting writes',async()=>{
   const {send,restart}=fixture();
@@ -26,11 +32,12 @@ test('REC-02 / REC-04: recover pending receipt from independent calendar without
 });
 
 test('REC-03: after a progress change and restart an old proposal cannot create events',async()=>{
-  const {send,restart}=fixture();
+  const {send,restart,read}=fixture();
   const initial=await send('',{});
   const path='/'+initial.id;
   await send(path+'/clock',{change:at('09:00')},'PATCH');
   const message={text:'有空研究一下 MCP 协议',eventId:randomUUID()};
+  read({kind:'task',title:'研究一下 MCP 协议'});
   const task=(await send(path+'/messages',message)).tasks[0];
   const plan=(await send(path+'/messages',{text:'明天 18:00 前准备演示',eventId:randomUUID()})).plans[0];
   await send(path+'/tasks',{id:task.id,version:task.version,title:task.title,progress:'done',requestId:randomUUID()});
@@ -95,9 +102,9 @@ test('DAY-02, REVIEW-01/02, PLAN-01: whole day, consent, independent task progre
   }
   await send(path+'/review',{time:'22:00'},'PATCH');
   const before=await advance(at('15:30'));
-  const clarify=await say('联调还需要半小时');
+  const clarify=await say('联调还需要半小时',progress(['接口联调','联调还需要半小时',{remainingMinutes:30}]));
   expect(clarify.adjustments).toHaveLength(0);
-  const proposed=await say('整体顺延 30 分钟');
+  const proposed=await say('整体顺延 30 分钟',{kind:'shift',event:null,minutes:30});
   expect(proposed.calendar).toEqual(before.calendar);
   const plan=proposed.adjustments[0];
   expect(plan,proposed.messages.at(-1)?.text).toBeDefined();
@@ -115,7 +122,10 @@ test('DAY-02, REVIEW-01/02, PLAN-01: whole day, consent, independent task progre
   expect((await decide(plan.id)).calendar).toEqual(applied.calendar);
   const evening=await advance(at('22:00'));
   expect(evening.messages.at(-1)?.text).toMatch(/45 分钟.*75 分钟/);
-  const corrected=await say('联调实际花了 60 分钟，正常流程通了，异常处理还要半小时。脚本写完了，模拟面试是线下做的，也完成了。');
+  const corrected=await say('联调实际花了 60 分钟，正常流程通了，异常处理还要半小时。脚本写完了，模拟面试是线下做的，也完成了。',progress(
+    ['接口联调','联调实际花了 60 分钟',{actualMinutes:60}],
+    ['接口联调','异常处理还要半小时',{remainingMinutes:30,remainingWork:'异常处理'}],
+    ['整理脚本','脚本写完了',{progress:'done'}], ['模拟面试','模拟面试是线下做的，也完成了',{progress:'done'}]));
   expect(corrected.tasks[0]).toMatchObject({progress:'partial',actualMinutes:60,remainingMinutes:30});
   expect(corrected.tasks.slice(1).map(t=>t.progress)).toEqual(['done','done','unknown']);
   const next=corrected.adjustments[1];
@@ -136,7 +146,8 @@ test('DAY-02, REVIEW-01/02, PLAN-01: whole day, consent, independent task progre
 test('CAL-06 / CAL-07: explicit parallel approval, conflict assistance and a late stale confirmation',async()=>{
   const {add,say,decide,post}=await day();
   const trip=await add('动车','14:00','17:00',{parallel:true});
-  const offered=await say('把学习安排在动车上，30 分钟');
+  const offered=await say('把学习安排在动车上，30 分钟',input=>({kind:'parallel',host:eventRef(input,'动车'),task:null,
+    activity:'学习',hostKind:'seated',activityKind:'reading',minutes:30}));
   const parallel=offered.adjustments[0];
   expect(parallel,offered.messages.at(-1)?.text).toBeDefined();
   expect(offered.calendar).toEqual(trip.calendar);
@@ -151,7 +162,7 @@ test('CAL-06 / CAL-07: explicit parallel approval, conflict assistance and a lat
   expect(adjustment,proposal.messages.at(-1)?.text).toBeDefined();
   expect(proposal.calendar).toEqual(meeting.calendar);
   expect((await decide(adjustment.id,'reject')).calendar).toEqual(meeting.calendar);
-  const moved=await say('把整理脚本改到明天 15:00');
+  const moved=await say('把整理脚本改到明天 15:00',moveTomorrow('整理脚本','15:00'));
   const locked=await post('/calendar/events',{id:script.id,version:script.version,action:'save',locked:true,requestId:randomUUID()});
   const stale=await decide(moved.adjustments.at(-1)!.id);
   expect(stale.messages.at(-1)?.outcome).toBe('stale');
@@ -161,14 +172,14 @@ test('CAL-06 / CAL-07: explicit parallel approval, conflict assistance and a lat
 test('CAL-02: a custom move preserves task identity across days and a locked event is not rescheduled',async()=>{
   const {say,decide,add}=await day();
   const initial=await add('整理脚本','10:00','10:30',{locked:false,newTask:'整理脚本'});
-  const change=await say('把整理脚本改到明天 15:00');
+  const change=await say('把整理脚本改到明天 15:00',moveTomorrow('整理脚本','15:00'));
   expect(change.calendar).toEqual(initial.calendar);
   const result=await decide(change.adjustments[0].id);
   const prior=initial.calendar.events[0];
   expect(result.calendar.events).toEqual([expect.objectContaining({id:prior.id,taskId:prior.taskId,
     start:'2026-12-16T15:00:00.000+08:00',end:'2026-12-16T15:30:00.000+08:00'})]);
   const locked=await add('周会','15:30','16:00');
-  const denied=await say('把周会改到明天 16:00');
+  const denied=await say('把周会改到明天 16:00',moveTomorrow('周会','16:00'));
   expect(denied.messages.at(-1)?.text).toContain('已锁定');
   expect(denied.calendar).toEqual(locked.calendar);
 });
@@ -177,8 +188,12 @@ test('PLAN-03: completion overrides a pending continuation and late approval',as
   const {add,advance,say,decide}=await day();
   await add('接口联调','09:30','10:00',{newTask:'接口联调'});
   await advance(at('21:30'));
-  const plan=await say('联调实际花了20分钟，剩余30分钟');
-  const done=await say('刚刚已经做完了');
+  const plan=await say('联调实际花了20分钟，剩余30分钟',progress(['接口联调','联调实际花了20分钟，剩余30分钟',
+    {actualMinutes:20,remainingMinutes:30}]));
+  const done=await say('刚刚已经做完了',input=>{
+    expect(input.proposal).toEqual({kind:'adjustment',tasks:[taskRef(input,'接口联调')]});
+    return progress(['接口联调','刚刚已经做完了',{progress:'done'}])(input);
+  });
   expect(done.tasks[0].progress).toBe('done');
   expect(done.adjustments[0].status).toBe('invalid');
   expect((await decide(plan.adjustments[0].id)).calendar).toEqual(plan.calendar);
@@ -187,8 +202,10 @@ test('PLAN-03: completion overrides a pending continuation and late approval',as
 test('CAL-06: parallel permits compatible audio during walking but not an unsafe reading suggestion',async()=>{
   const {say,add}=await day();
   await add('散步','20:30','21:00',{parallel:true});
-  expect((await say('散步时阅读 30 分钟')).adjustments).toHaveLength(0);
-  expect((await say('散步时听播客半小时')).adjustments[0].items[0].title).toBe('听播客');
+  const walk=(activity:string,activityKind:string,minutes:number)=>(input:TurnInput)=>({kind:'parallel',
+    host:eventRef(input,'散步'),task:null,activity,hostKind:'walking',activityKind,minutes});
+  expect((await say('散步时阅读 30 分钟',walk('阅读','reading',30))).adjustments).toHaveLength(0);
+  expect((await say('散步时听播客半小时',walk('听播客','listening',30))).adjustments[0].items[0].title).toBe('听播客');
 });
 
 test('REC-04: conversation keys left by an older build are ignored after restart', async () => {

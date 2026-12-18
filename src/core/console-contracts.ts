@@ -17,10 +17,12 @@ export type LocalTask = {
   remainingWork?: string; actualMinutes?: number; remainingMinutes?: number;
   pending: boolean;
 };
+/** The model's classification of a parallel pair. Only the server's matrix decides whether they fit together. */
+export type ParallelFit = {host: 'seated' | 'walking' | 'other'; activity: 'listening' | 'reading' | 'other'};
 export type ChangeItem = {
   id?: string; version?: number; taskId?: string; taskVersion?: number; title: string;
   fromStart?: string; fromEnd?: string; start: string; end: string;
-  effort: 'deep'|'light'; parallelWith?: string; extend?: boolean;
+  effort: 'deep'|'light'; parallelWith?: string; fit?: ParallelFit; extend?: boolean;
 };
 export type Adjustment = {
   id: string; reason: string; items: ChangeItem[];

@@ -1,21 +1,29 @@
 import {createHash, randomUUID} from 'node:crypto';
 import {addDays, instant, nowInDefaultZone} from '../core/calendar-time.ts';
-import type {Adjustment, Exchange, TaskChange} from '../core/console-contracts.ts';
+import type {Adjustment, Exchange, LocalEvent, TaskChange} from '../core/console-contracts.ts';
 import {continueTomorrow, handleOverlap, parallel, shiftDay, type Situation, type Suggestion} from '../core/replanning.ts';
 import {planPreferences} from '../core/planning.ts';
 import {CalendarError, type ReplanningCalendar} from '../core/calendar-port.ts';
+import {checkProgress, type TurnInput, type TurnIntent} from '../core/turn-intent.ts';
 import type {ControlPlaneStore} from '../adapters/sqlite-store.ts';
 import {interactionState, type Interaction} from './interaction.ts';
-import {buildReview, parseProgress} from './review.ts';
+import {buildReview} from './review.ts';
 
 type Entry = {plan:Adjustment; signature:string};
 type Reply = Pick<Exchange,'text'|'kind'|'adjustment'|'overlapReply'|'resolved'> & Partial<Pick<Exchange,'writes'|'verified'|'outcome'>>;
 type ProgressIntent = {changes:TaskChange[]; question?:string; clarifyIds?:string[]};
-type Turn = {text:string; result:Reply|ProgressIntent};
+type Result = Reply|ProgressIntent|{task:string};
+type Turn = {text:string; result:Result};
+/** Reads one chat message as a constrained intent. Offline tests script the reply; a real model is bounded. */
+export type Interpret = (input:TurnInput)=>Promise<TurnIntent>;
 type ReviewContext = NonNullable<Interaction['review']>;
 const turnKey=(eventId:string)=>'console:turn:'+eventId;
+const plain=(text:string)=>text.replace(/\s+/g,'').toLowerCase();
+/** A model argument that claims to repeat the user's words must appear in the message. */
+const quoted=(text:string,part:string)=>plain(text).includes(plain(part));
+const clockOf=(iso:string)=>nowInDefaultZone(instant(iso)).slice(5,16).replace('T',' ');
 
-export function createReplanning(store:ControlPlaneStore, calendar:ReplanningCalendar, clock:()=>number) {
+export function createReplanning(store:ControlPlaneStore, calendar:ReplanningCalendar, clock:()=>number, interpret:Interpret) {
   const interaction=interactionState(store);
   let entries: Entry[]=JSON.parse(store.getMeta('adjustments') ?? '[]');
   const save=()=>store.setMeta('adjustments',JSON.stringify(entries));
@@ -143,7 +151,10 @@ export function createReplanning(store:ControlPlaneStore, calendar:ReplanningCal
       for (const id of plan.appliedIds??[]) reasons[id]=plan.reason;
     }
     const extras:string[]=JSON.parse(store.getMeta('extras:'+message.at?.slice(0,10))??'[]');
-    return {...message,text:buildReview(message,ctx.events,ctx.tasks,calendar.history,reasons,extras)};
+    const text=buildReview(message,ctx.events,ctx.tasks,calendar.history,reasons,extras);
+    const question=text.split('\n').at(-1)!;
+    if (question.endsWith('？')) interaction.update(state=>{ state.focus={question,tasks:[]}; });
+    return {...message,text};
   }
   function overlap(id:string):Reply {
     if (unresolved() || primaryPending()) return {kind:'adjustment',text:'请先核对未决日程。'};
@@ -181,104 +192,171 @@ export function createReplanning(store:ControlPlaneStore, calendar:ReplanningCal
     const waiting=all.filter(t=>t.progress!=='done' && (t.remainingMinutes==null ||
       progress.clarifyIds?.includes(t.id) || (draft.waiting.includes(t.id) && !updated.includes(t))));
     if (progress.question || waiting.length) {
-      interaction.update(state=>{ state.review={...draft,ids,waiting:waiting.map(t=>t.id)}; });
       const question=progress.question ?? waiting.map(t=>'「'+t.title+'」').join('、')+'还需要多少时间？';
+      interaction.update(state=>{
+        state.review={...draft,ids,waiting:waiting.map(t=>t.id)};
+        state.focus={question,tasks:waiting.map(t=>t.id)};
+      });
       return {kind:'progress',text:summary+question};
     }
     interaction.update(state=>{ state.review=null; });
     return propose(continueTomorrow(ctx,all,continueOn(draft)),summary);
   }
 
-  function route(text:string,eventId:string):Reply|ProgressIntent|undefined {
+  // Button protocol strings and an unverified write stay deterministic. null hands the text to planning.
+  function gate(text:string):Reply|null|undefined {
     const pending=unresolved();
     if (pending) {
       if (text==='查看排期'||text==='核对日历') return verify(pending.plan);
       if (text==='已核对 '+pending.plan.id) return decide(pending.plan.id,'close');
       return {kind:'adjustment',text:'上次调整的结果还未核实，请先点击“核对日历”。'};
     }
-    if (primaryPending() || /^(查看排期|已核对|确认 |拒绝 )/.test(text)) return;
-    const open=interaction.read().overlaps.at(-1);
-    if (open && /^(?:暂时不用|帮我调整)[。！!]?$/.test(text)) {
-      return answerOverlap(open.runId,text.startsWith('暂时不用') ? 'keep' : 'adjust',text);
-    }
+    if (primaryPending() || /^(查看排期|已核对|确认 |拒绝 )/.test(text)) return null;
+  }
+
+  // Short per-turn references keep IDs out of the model's reply. An invented reference resolves to nothing.
+  function reading(text:string) {
+    const st=interaction.read();
+    const ctx=state();
+    const today=now().slice(0,10);
+    const near=(e:LocalEvent)=>{
+      const date=nowInDefaultZone(instant(e.start)).slice(0,10);
+      return date>=addDays(today,-1) && date<=addDays(today,7);
+    };
+    const events=ctx.events.filter(e=>!e.deleted && near(e)).sort((a,b)=>instant(a.start)-instant(b.start));
+    const taskRef=new Map(ctx.tasks.map((t,i)=>[t.id,'t'+(i+1)]));
+    const eventRef=new Map(events.map((e,i)=>[e.id,'e'+(i+1)]));
+    const ids=new Map([...taskRef,...eventRef].map(([id,ref])=>[ref,id]));
+    const refOf=(id?:string)=>id===undefined ? undefined : taskRef.get(id);
     const offered=entries.at(-1)?.plan;
-    if (offered?.status==='offered') {
-      if (/^(暂时不用|保持原计划|拒绝|取消|取消调整|不用了|不确认|不同意|算了)[。！!]?$/.test(text)) {
-        interaction.update(state=>{ state.shift=null; });
-        return decide(offered.id,'reject');
-      }
-      if (/^(好|好的|同意|确认|确认调整|可以|确定|行|是)[。！!]?$/.test(text)) {
-        return {kind:'adjustment',text:'请在具体调整方案上点击“确认调整”。日历未变。'};
-      }
-    }
-    if (/^(?:今天的?复盘|今日复盘|复盘(?:今天|今日)?|开始复盘)[。！]?$/.test(text)) {
-      const message=review({kind:'review',runId:eventId,user:text,text:'',at:now(),elapsedMs:0,writes:0,verified:0,outcome:'review'});
-      return {kind:'review',text:message.text};
-    }
-    const extra=/^计划外(?:收获)?[：:]\s*(.{1,120})$/.exec(text);
-    if (extra) {
-      const key='extras:'+now().slice(0,10);
-      const values:string[]=JSON.parse(store.getMeta(key)??'[]');
-      if (!values.includes(extra[1])) store.setMeta(key,JSON.stringify([...values,extra[1]]));
-      return {kind:'progress',text:'已记录今天的计划外收获。'};
-    }
-    if (/删除日程|删掉|删除.*(?:会议|任务|安排|日程)/.test(text)) {
-      return {kind:'adjustment',text:'我没有删除权限。你可以打开日历中的日程，手动删除或恢复。'};
-    }
-    const bound=interaction.update(state=>{
-      const value=state.shift;
+    const plan=store.latestPlan();
+    const input:TurnInput={
+      text, now:now().slice(0,16).replace('T',' '),
+      focus:st.focus?.question ?? null,
+      planning:st.goal ? st.goal.messages.at(-1)?.question ?? '' : null,
+      review:st.review && {date:st.review.date,continueOn:st.review.continueOn},
+      waiting:(st.review?.waiting ?? []).flatMap(id=>refOf(id) ?? []),
+      proposal:offered?.status==='offered' ?
+        {kind:'adjustment',tasks:[...new Set(offered.items.flatMap(i=>refOf(i.taskId) ?? []))]} :
+        plan?.status==='offered' ? {kind:'plan',goal:plan.goal.goal} : null,
+      overlap:st.overlaps.length>0,
+      tasks:ctx.tasks.map(t=>({ref:taskRef.get(t.id)!,title:t.title,progress:t.progress,
+        actualMinutes:t.actualMinutes,remainingMinutes:t.remainingMinutes,pending:t.pending})),
+      events:events.map(e=>({ref:eventRef.get(e.id)!,title:e.title,start:clockOf(e.start),end:clockOf(e.end),
+        task:refOf(e.taskId) ?? null,locked:e.locked,parallel:e.parallel})),
+    };
+    return {input,resolve:(ref:string)=>ids.get(ref)};
+  }
+
+  function ask(question:string,tasks:string[]=[]):Reply {
+    interaction.update(state=>{ state.focus={question,tasks}; });
+    return {kind:'progress',text:question};
+  }
+
+  // The model's reading only selects a handler and its arguments. Every effect is checked here.
+  function dispatch(intent:TurnIntent,text:string,eventId:string,resolve:(ref:string)=>string|undefined):Result|undefined {
+    const asked=interaction.update(state=>{
+      const value={focus:state.focus,shift:state.shift};
+      state.focus=null;
       state.shift=null;
       return value;
     });
-    if (/不要顺延|不顺延|不用调整|保持原计划/.test(text)) {
-      invalidate();
+    const st=interaction.read();
+    const offered=entries.at(-1)?.plan;
+    const open=st.overlaps.at(-1);
+    switch (intent.kind) {
+    case 'goal': return;
+    case 'task':
+      return quoted(text,intent.title) ? {task:intent.title} : ask('请说一下要记下的事情名称。');
+    case 'keep':
+      // An unanswered overlap prompt is answered before any proposal.
+      if (open) return answerOverlap(open.runId,'keep',text);
+      if (offered?.status==='offered') return decide(offered.id,'reject');
+      if (st.goal || store.latestPlan()?.status==='offered') return;
       return {kind:'adjustment',text:'已保留原安排。'};
+    case 'overlap':
+      return open ? answerOverlap(open.runId,'adjust',text) : {kind:'adjustment',text:'当前没有等待处理的重叠日程。'};
+    case 'confirm':
+      if (offered?.status!=='offered') return;
+      return {kind:'adjustment',text:'请在具体调整方案上点击“确认调整”。日历未变。'};
+    case 'review': {
+      const message=review({kind:'review',runId:eventId,user:text,text:'',at:now(),elapsedMs:0,writes:0,verified:0,outcome:'review'});
+      return {kind:'review',text:message.text};
     }
-    // Preserve a planning conversation when its topic happens to contain a command word.
-    if (interaction.read().goal || /截止|(?:点(?:半|\d+分)?|[:：]\d\d)\s*(?:之|以)?前/.test(text)) return;
-    if (/顺延|延长|延至|延到|再给我|(?<!迁)移到|挪到|改到|改期到/.test(text)) {
+    case 'extra': {
+      if (!quoted(text,intent.text)) return ask('请说一下计划外收获的内容。');
+      const key='extras:'+now().slice(0,10);
+      const values:string[]=JSON.parse(store.getMeta(key)??'[]');
+      if (!values.includes(intent.text)) store.setMeta(key,JSON.stringify([...values,intent.text]));
+      return {kind:'progress',text:'已记录今天的计划外收获。'};
+    }
+    case 'delete': return {kind:'adjustment',text:'我没有删除权限。你可以打开日历中的日程，手动删除或恢复。'};
+    case 'ask': return ask(intent.question);
+    case 'shift': {
       const ctx=state();
+      const event=intent.event===undefined ? undefined : resolve(intent.event);
+      if (intent.event!==undefined && !event) return propose('请指定要调整的日程名称和时间。');
+      const bound=asked.shift && (!event || event===asked.shift.eventId) ? asked.shift : undefined;
       if (bound) {
         const e=ctx.events.find(e=>e.id===bound.eventId);
         if (!e || e.version!==bound.version || ctx.tasks.find(t=>t.id===e.taskId)?.version!==bound.taskVersion) {
           return propose('原日程或任务进度已变化，请重新指定要调整的日程。');
         }
       }
-      return propose(shiftDay(ctx,text,bound?.eventId));
+      return propose(shiftDay(ctx,{event,minutes:intent.minutes,until:intent.until,time:intent.time,
+        day:intent.day && ['今天','明天','后天'].indexOf(intent.day)},bound?.eventId));
     }
-    if (/并行(?!计算|编程|处理|算法|开发)|(?:动车|高铁|列车|火车)上|(?:乘车|散步|步行)时/.test(text)) {
-      return propose(parallel(state(),text));
+    case 'parallel': {
+      const host=resolve(intent.host);
+      const task=intent.task===undefined ? undefined : resolve(intent.task);
+      if (!host || (intent.task!==undefined && !task)) return propose('请指定一条已开启“允许并行”的日程和要安排的任务。');
+      const activity=intent.activity && quoted(text,intent.activity) ? intent.activity : undefined;
+      return propose(parallel(state(),{host,task,activity,minutes:intent.minutes,
+        fit:{host:intent.hostKind,activity:intent.activityKind}}));
     }
-    const tasks=calendar.tasks();
-    if (!tasks.length) return;
-    const draft=reviewContext();
-    if (/^(?:安排明天|明天续排|安排剩余工作)[。！]?$/.test(text)) {
+    case 'continue': {
+      const draft=reviewContext();
       if (draft.waiting.length) return {kind:'progress',text:'请先确认复盘中未确定的剩余工作量。'};
-      return propose(continueTomorrow(state(),tasks,continueOn(draft)));
+      return propose(continueTomorrow(state(),calendar.tasks(),continueOn(draft)));
     }
-    const targets=offered?.status==='offered' ? [...new Set(offered.items.map(i=>i.taskId))] : draft.waiting;
-    const subject=targets.length===1 && tasks.find(t=>t.id===targets[0]);
-    let correction=text;
-    if (subject && /^(刚刚|刚才|已经|我)*(做完了|完成了|写完了)[。！]?$/.test(text)) {
-      correction=subject.title+'已完成';
-    } else if (subject && draft.waiting.includes(subject.id) &&
-      /^(还需要|还需|还要|剩余|还剩)?\s*(?:半个?小时|[\d.一二两三四五六七八九十]+\s*(?:分钟|小时))[。！]?$/.test(text)) {
-      correction=subject.title+(/^(还|剩)/.test(text)?'':'剩余')+text;
+    case 'progress': return progress(intent,text,eventId,resolve,asked.focus?.tasks ?? []);
     }
-    const progress=parseProgress(correction,tasks);
-    if (!progress) return;
-    if (!draft.ids.length && !progress.question && progress.changes.length===1 &&
-      /还需|还要/.test(text) && !/实际|明天|剩余|复盘/.test(text)) {
-      const active=calendar.agenda().events.filter(e=>e.taskId===progress.changes[0].id &&
+  }
+
+  function progress(intent:Extract<TurnIntent,{kind:'progress'}>,text:string,eventId:string,
+    resolve:(ref:string)=>string|undefined,answered:string[]):Reply|ProgressIntent {
+    const tasks=calendar.tasks();
+    const find=(ref:string)=>tasks.find(t=>t.id===resolve(ref));
+    const claims=intent.items.flatMap(({task,...claim})=>{
+      const found=find(task);
+      return found ? [{...claim,task:found}] : [];
+    });
+    const unknown=claims.length<intent.items.length || !!intent.ask?.tasks.some(ref=>!find(ref));
+    const named='请说一下完整任务名和对应的进度或时长。';
+    if (unknown && !claims.length) return ask(named);
+    // An answer to the last question may reopen the tasks it asked about.
+    const checked=checkProgress(text,claims,intent.ask && {
+      question:intent.ask.question,tasks:intent.ask.tasks.flatMap(ref=>find(ref) ?? []),
+    },answered);
+    const question=[checked.question,unknown ? named : undefined].filter(Boolean).join(' ') || undefined;
+    const [only]=checked.changes;
+    // Without review context, "still needs 30 minutes" during a running slot may mean extend it. Ask once.
+    if (!reviewContext().ids.length && !question && checked.changes.length===1 && (only.remainingMinutes ?? 0)>0 &&
+      !only.progress && only.actualMinutes===undefined && !answered.includes(only.id)) {
+      const active=calendar.agenda().events.filter(e=>e.taskId===only.id &&
         instant(e.start)<=clock() && instant(e.end)>=clock()-store.getHardPreferences().bufferMinutes*60000);
       if (active.length===1) {
         const {id,version}=active[0];
-        interaction.update(state=>{ state.shift={eventId:id,version,taskVersion:progress.changes[0].version}; });
-        return {kind:'progress',text:'「'+active[0].title+'」要从原定结束时间顺延，还是记录剩余工作？请说明顺延分钟数或新的结束时间。'};
+        interaction.update(state=>{ state.shift={eventId:id,version,taskVersion:only.version}; });
+        return ask('「'+active[0].title+'」要从原定结束时间顺延，还是记录剩余工作？请说明顺延分钟数或新的结束时间。',[only.id]);
       }
     }
-    return {...progress,changes:progress.changes.map((c,i)=>({...c,requestId:createHash('sha256')
-      .update(JSON.stringify([eventId,i])).digest('hex')}))};
+    return {
+      changes:checked.changes.map((change,i)=>({...change,requestId:createHash('sha256')
+        .update(JSON.stringify([eventId,i])).digest('hex')})),
+      ...question ? {question} : {},
+      ...checked.clarifyIds ? {clarifyIds:checked.clarifyIds} : {},
+    };
   }
 
   // Persist the exact versioned intent before crossing into calendar.sqlite. Retrying
@@ -291,22 +369,38 @@ export function createReplanning(store:ControlPlaneStore, calendar:ReplanningCal
       throw error;
     }
   }
-  function receive(text:string,eventId:string):Reply|undefined {
+  const remember=<T extends Result|null|undefined>(key:string,text:string,value:T):T=>{
+    if (value) store.setMeta(key,JSON.stringify({text,result:value}));
+    return value;
+  };
+  // The model is read outside any transaction. A replayed turn reuses its recorded result without asking again.
+  async function receive(text:string,eventId:string):Promise<Reply|undefined> {
     const key=turnKey(eventId);
     const saved:Turn|null=JSON.parse(store.getMeta(key)??'null');
     if (saved && saved.text!==text) throw new CalendarError('同一消息编号不能用于不同内容');
-    const result=saved?.result ?? transact(()=>{
-      const value=route(text,eventId);
-      if (value) store.setMeta(key,JSON.stringify({text,result:value}));
-      return value;
-    });
-    if (!result || !('changes' in result)) return result;
-    if (result.changes.length) calendar.saveProgress(result.changes);
-    return transact(()=>{
-      const reply=recordProgress(result);
-      store.setMeta(key,JSON.stringify({text,result:reply}));
-      return reply;
-    });
+    let result=saved?.result;
+    if (!result) {
+      const gated=transact(()=>remember(key,text,gate(text)));
+      if (gated===null) return;
+      if (gated) result=gated;
+      else {
+        const {input,resolve}=reading(text);
+        let intent:TurnIntent;
+        try { intent=await interpret(input); }
+        catch { return {kind:'progress',text:'没能理解这条消息。请换个说法，或在任务和日历中直接编辑。日历未变。'}; }
+        result=transact(()=>remember(key,text,dispatch(intent,text,eventId,resolve)));
+        if (!result) return;
+      }
+    }
+    if ('task' in result) {
+      const title=result.task;
+      calendar.saveTask({requestId:'chat-'+createHash('sha256').update(eventId).digest('hex'),title});
+      return transact(()=>remember<Reply>(key,text,{kind:'task',text:'已记下待排期任务「'+title+'」，日历未变。'}));
+    }
+    if (!('changes' in result)) return result;
+    const intent=result;
+    if (intent.changes.length) calendar.saveProgress(intent.changes);
+    return transact(()=>remember(key,text,recordProgress(intent)));
   }
   // A button answer is stored like a turn, so a retry after a crash replays the same reply.
   function resolveOverlap(runId:string,choice:'keep'|'adjust'):Reply|undefined {

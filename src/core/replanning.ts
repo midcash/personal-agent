@@ -1,36 +1,31 @@
 import {addDays, instant, nowInDefaultZone} from './calendar-time.ts';
-import {durationMinutes} from './planning-preferences.ts';
 import {compatibleParallel, fitsAdjustment, type AdjustmentConstraint} from './adjustment-rules.ts';
-import type {ChangeItem, LocalEvent, LocalTask} from './console-contracts.ts';
+import type {ChangeItem, LocalEvent, LocalTask, ParallelFit} from './console-contracts.ts';
 import type {HardPreferences} from './schemas.ts';
-import {shortNames} from './task-reference.ts';
 
 export type Situation = {
   now: number; events: LocalEvent[]; tasks: LocalTask[]; prefs: HardPreferences;
   constraints: Map<string,AdjustmentConstraint>;
 };
 export type Suggestion = {reason: string; items: ChangeItem[]} | string;
+/** Extend an event by minutes or until a clock time, or move it to a day offset and start time. IDs are resolved. */
+export type ShiftRequest = {event?: string; minutes?: number; until?: string; day?: number; time?: string};
+export type ParallelRequest = {host: string; task?: string; activity?: string; fit: ParallelFit; minutes?: number};
 const minute = 60_000;
 const iso = nowInDefaultZone;
 const at = (day:string, time:string) => instant(day+'T'+time+':00+08:00');
 const date = (ms:number) => iso(ms).slice(0,10);
 const blocked = '在当前时段、任务上限和缓冲要求下排不下。可调整时间或改到另一天，原日程保持不变。';
 
-function named<T extends {title:string}>(entries:T[], text:string): T[] {
-  const normalized = text.toLowerCase().replace(/\s+/g,'');
-  const tokens = new Set(text.toLowerCase().match(/[a-z0-9_]+/g));
-  const mentions = (name:string) => /^[a-z0-9_]+$/.test(name) ? tokens.has(name) : normalized.includes(name);
-  const exact = entries.filter(e=>mentions(e.title.toLowerCase().replace(/\s+/g,'')));
-  return exact.length ? exact : entries.filter(e=>[...shortNames(e.title)].some(mentions));
-}
-
+// Without a plan's effort, keep the class the event's current start implies: deep inside a deep-work window.
 function movable(ctx:Situation, e:LocalEvent):ChangeItem {
   const task = ctx.tasks.find(t=>t.id===e.taskId);
-  const effort = task && ctx.constraints.get(task.id)?.effort;
+  const clock = iso(instant(e.start)).slice(11,16);
+  const deep = ctx.prefs.deepWorkWindows.some(w=>w.start<w.end ? clock>=w.start && clock<w.end : clock>=w.start || clock<w.end);
   return {
     id:e.id, version:e.version, taskId:e.taskId, taskVersion:task?.version,
     title:e.title, fromStart:e.start, fromEnd:e.end, start:e.start, end:e.end,
-    effort:effort || (/阅读|复习|整理/.test(e.title)?'light':'deep'),
+    effort:(task && ctx.constraints.get(task.id)?.effort) ?? (deep ? 'deep' : 'light'),
   };
 }
 
@@ -82,33 +77,29 @@ function firstFit(ctx:Situation,item:ChangeItem,earliest:number,latest:number,le
   }
 }
 
-export function shiftDay(ctx:Situation,text:string,boundEventId?:string): Suggestion {
+export function shiftDay(ctx:Situation,request:ShiftRequest,boundEventId?:string): Suggestion {
   const today=date(ctx.now);
-  const direct = /(?:移到|改到|挪到|改为|改期到)\s*(今天|明天|后天)?\s*([01]?\d|2[0-3])[:：]([0-5]\d)/.exec(text);
-  const extend = /(?:延长到|延至|延长至|延到)\s*([01]?\d|2[0-3])[:：]([0-5]\d)/.exec(text);
-  const delta = durationMinutes(text.replace(/半个?小时/g,'30分钟'));
-  if (!direct && !extend && (!delta || !/整体顺延|顺延|延长/.test(text))) {
+  const direct = request.time !== undefined && request.minutes === undefined && request.until === undefined;
+  if (!direct && (request.minutes === undefined) === (request.until === undefined)) {
     return '请说明新的结束时间（如“联调延长到 15:45”），或说“整体顺延 30 分钟”从原定结束时间起算。';
   }
   const ordered=ctx.events.filter(e=>!e.deleted && (direct ? instant(e.start)>ctx.now : date(instant(e.start))===today))
     .sort((a,b)=>instant(a.start)-instant(b.start));
-  const target = (e:LocalEvent) => extend ? at(today,extend[1].padStart(2,'0')+':'+extend[2]) :
-    instant(e.end)+Number(delta)*minute;
-  const subject=text.replace(direct?.[0]??extend?.[0]??'', '').replace(/(?:半个?小时|\d+(?:\.\d+)?\s*(?:分钟|小时))/, '');
-  let candidates=named(ordered,subject);
-  if (!direct && !candidates.length && /^(?:请|帮我)?(?:整体顺延|顺延|延长)?\s*[。！!]*$/.test(subject)) {
-    if (boundEventId) candidates=ordered.filter(e=>e.id===boundEventId);
-    else candidates=ordered.filter(e=>e.taskId && instant(e.start)<=ctx.now && target(e)>ctx.now &&
+  const target = (e:LocalEvent) => request.until !== undefined ? at(today,request.until) :
+    instant(e.end)+Number(request.minutes)*minute;
+  // An unnamed extension applies to the event the last question asked about, or to the one running now.
+  const candidates = request.event ? ordered.filter(e=>e.id===request.event) : direct ? [] :
+    boundEventId ? ordered.filter(e=>e.id===boundEventId) :
+    ordered.filter(e=>e.taskId && instant(e.start)<=ctx.now && target(e)>ctx.now &&
       !ctx.tasks.some(t=>t.id===e.taskId && t.progress==='done'));
-  }
   const current=candidates.length===1 ? candidates[0] : undefined;
   if (!current) return '请指定要调整的日程名称和时间。';
   if (current.locked) return '「'+current.title+'」已锁定。请先手动解锁，或保留原安排。';
   const from=instant(current.start), end=instant(current.end);
   const first=movable(ctx,current);
   if (direct) {
-    const day=direct[1] ? addDays(today,['今天','明天','后天'].indexOf(direct[1])) : date(from);
-    const start=at(day,direct[2].padStart(2,'0')+':'+direct[3]);
+    const day=request.day !== undefined ? addDays(today,request.day) : date(from);
+    const start=at(day,request.time!);
     return checked(ctx,[{...first,start:iso(start),end:iso(start+end-from)}],'按指定时间改期，保留时长和原事件。');
   }
   const newEnd=target(current);
@@ -154,28 +145,22 @@ export function handleOverlap(ctx:Situation,id:string):Suggestion {
   return checked(ctx,items,'避开「'+source.title+'」附近的重叠时段，保留原时长。'+note);
 }
 
-export function parallel(ctx:Situation,text:string):Suggestion {
-  const days=['今天','明天','后天'].filter(value=>text.includes(value));
-  if (days.length>1) return '请指定一天安排并行活动。';
-  const day=days[0] && addDays(date(ctx.now),['今天','明天','后天'].indexOf(days[0]));
-  const hosts=named(ctx.events.filter(e=>!e.deleted && e.parallel && instant(e.end)>ctx.now &&
-    (!day || date(instant(e.start))===day)),text);
-  if (hosts.length!==1) return '请指定一条已开启“允许并行”的日程。若有多段行程，请提供完整名称。';
-  const host=hosts[0];
-  const tasks=named(ctx.tasks.filter(t=>t.id!==host.taskId),text);
-  if (tasks.length>1 || tasks.some(t=>!t.pending || t.progress==='done')) return '请指定一项待排期的学习任务。';
-  const task=tasks[0];
-  const title=task?.title ?? text.match(/听播客|听有声书|听音频|学习|阅读|复习|看书|背单词|读书/)?.[0];
+export function parallel(ctx:Situation,request:ParallelRequest):Suggestion {
+  const host=ctx.events.find(e=>e.id===request.host && !e.deleted && e.parallel && instant(e.end)>ctx.now);
+  if (!host) return '请指定一条已开启“允许并行”的日程。若有多段行程，请提供完整名称。';
+  const task=request.task === undefined ? undefined : ctx.tasks.find(t=>t.id===request.task);
+  if (request.task !== undefined && (!task || task.id===host.taskId || !task.pending || task.progress==='done')) {
+    return '请指定一项待排期的学习任务。';
+  }
+  const title=task?.title ?? request.activity;
   const goal=task && ctx.constraints.get(task.id);
   const effort=goal?.effort ?? 'light';
-  if (!title || !compatibleParallel(host.title,title+' '+text,effort,goal)) {
-    return '暂时无法确定这两项活动是否适合并行，原日程保持不变。';
-  }
-  const duration=durationMinutes(text.replace(/半个?小时/g,'30分钟'));
-  const minutes=duration ?? (!/分钟|小时/.test(text) ? task?.remainingMinutes : undefined);
+  if (!title) return '请说明要在途中进行的活动。';
+  if (!compatibleParallel(request.fit,effort)) return '这两项活动不适合同时进行，原日程保持不变。';
+  const minutes=request.minutes ?? task?.remainingMinutes;
   if (!minutes) return '请说明并行活动需要多少分钟。';
   const item=firstFit(ctx,{title,start:'',end:'',taskId:task?.id,taskVersion:task?.version,
-    effort,parallelWith:host.id}, instant(host.start),instant(host.end),minutes*minute,ctx.events);
+    effort,parallelWith:host.id,fit:request.fit}, instant(host.start),instant(host.end),minutes*minute,ctx.events);
   return item ? {items:[item],reason:'「'+host.title+'」允许并行，可以在途中'+title+'，保持行程时间不变。'} : blocked;
 }
 

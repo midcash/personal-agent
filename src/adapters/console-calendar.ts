@@ -48,6 +48,7 @@ export function consoleCalendar(dataDir: string, now: () => number) {
   const agent: ReplanningCalendar = {
     agenda: actual.agenda, tasks: actual.tasks, history: actual.history,
     saveProgress: actual.saveProgress, findAdjustment: actual.findAdjustment,
+    saveTask: ({requestId, title}) => actual.saveTask({requestId, title}),
     applyAdjustment(...args) {
       const armed = takeFault();
       if (armed === 'reject') throw new CalendarError('日历拒绝了本次调整');

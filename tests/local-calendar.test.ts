@@ -173,11 +173,17 @@ test('REC-01: a new creation request that reuses an existing task identity is an
 test('AUTH-01/03: the replanning agent receives no edit, delete, restore or lock capability', () => {
   const {calendar} = fixture();
   expect(Object.keys(calendar.agent).sort()).toEqual([
-    'agenda', 'applyAdjustment', 'findAdjustment', 'history', 'readAdjustment', 'saveProgress', 'tasks',
+    'agenda', 'applyAdjustment', 'findAdjustment', 'history', 'readAdjustment', 'saveProgress', 'saveTask', 'tasks',
   ]);
   expect(Object.keys(calendar.port).sort()).toEqual([
     'createStudyEvent', 'listPrimaryBusy', 'listStudyEvents', 'studyCalendarId',
   ]);
+  // Capturing a to-do only creates. Smuggled fields cannot edit or complete an existing task.
+  calendar.saveTask({requestId: 'owner', title: '联调'});
+  const [owned] = calendar.tasks();
+  calendar.agent.saveTask({requestId: 'agent', title: '记下', id: owned.id, version: owned.version, progress: 'done'} as never);
+  expect(calendar.tasks()).toEqual([owned, expect.objectContaining({title: '记下', progress: 'unknown', version: 1})]);
+  expect(calendar.agenda().events).toEqual([]);
 });
 
 test('invalid edits cannot change metadata, leave orphaned tasks, or bypass version checks', () => {
@@ -297,7 +303,7 @@ test('CAL-06: a task cannot be downgraded to light work to fit an evening train 
   const [host] = calendar.agenda().events;
   const prefs = DEFAULT_HARD_PREFERENCES;
   const item: ChangeItem = {taskId:task.id, taskVersion:task.version, title:task.title, start:host.start,
-    end:at('21:00'), parallelWith:host.id, effort:'light'};
+    end:at('21:00'), parallelWith:host.id, effort:'light', fit:seated};
   const goal = {deadline:at('22:00'), effort:'deep' as const, preferences:prefs};
   const apply = () => calendar.agent.applyAdjustment(proposal(item), 'p1', prefs, new Map([[task.id, goal]]));
   expect(apply).toThrow(CalendarError);
@@ -305,13 +311,19 @@ test('CAL-06: a task cannot be downgraded to light work to fit an evening train 
   expect(calendar.agent.findAdjustment('p1')).toBeUndefined();
 });
 
+const seated = {host:'seated', activity:'reading'} as const;
+
 test('CAL-06: a parallel approval covers only its host, with the daily cap and other constraints intact', () => {
   const {calendar} = fixture();
   const prefs = {...DEFAULT_HARD_PREFERENCES, dailyCapMinutes:90};
   calendar.change({...create, title:'动车', parallel:true, newTask:'出差', end:at('10:30')});
   const [host] = calendar.agenda().events;
-  const plan = proposal({...first, title:'阅读', effort:'light', parallelWith: host.id});
+  const plan = proposal({...first, title:'阅读', effort:'light', parallelWith: host.id, fit:seated});
   const apply = (p:Adjustment) => calendar.agent.applyAdjustment(p,p.id,prefs,new Map());
+  // A pair the server's matrix has not admitted never writes.
+  const {fit: _fit, ...unclassified} = plan.items[0];
+  expect(() => apply(proposal(unclassified))).toThrow(CalendarError);
+  expect(() => apply(proposal({...plan.items[0], fit:{host:'walking', activity:'reading'}}))).toThrow(CalendarError);
   expect(() => apply(proposal({...plan.items[0], start:at('10:15'), end:at('10:45')}))).toThrow(CalendarError);
   expect(() => apply(proposal({...plan.items[0], parallelWith:'missing'}))).toThrow(CalendarError);
   expect(() => calendar.agent.applyAdjustment(plan, plan.id, {...prefs, dailyCapMinutes:89}, new Map())).toThrow(CalendarError);
@@ -355,7 +367,7 @@ test('REC-02: refuse a mismatched receipt even if a later revision still matches
   const {calendar, dir} = fixture();
   calendar.change({...create, title:'动车', parallel:true});
   const [host] = calendar.agenda().events;
-  const plan = proposal({...first, title:'阅读', effort:'light', parallelWith:host.id});
+  const plan = proposal({...first, title:'阅读', effort:'light', parallelWith:host.id, fit:seated});
   const [id] = calendar.agent.applyAdjustment(plan, plan.id, DEFAULT_HARD_PREFERENCES, new Map());
   const [task] = calendar.tasks();
   calendar.change({action:'save', requestId:'lock', id, version:1, locked:true});
@@ -414,7 +426,7 @@ test('CAL-06: disabled or deleted host and expired extensions do not create work
   calendar.change({...create, requestId:'elapsed', locked:false});
   const [host, expired] = calendar.agenda().events;
   const apply = (item:ChangeItem) => calendar.agent.applyAdjustment(proposal(item),'p1',DEFAULT_HARD_PREFERENCES,new Map());
-  const item = {...second, title:'阅读', effort:'light' as const, parallelWith:host.id};
+  const item = {...second, title:'阅读', effort:'light' as const, parallelWith:host.id, fit:seated};
   expect(() => apply(item)).toThrow(CalendarError);
   calendar.change({action:'save', id:host.id, version:1, parallel:true, requestId:'permit'});
   calendar.change({action:'delete', id:host.id, version:2, requestId:'remove'});

@@ -2,7 +2,7 @@
   "modules": {
     "src/core/adjustment-rules.ts": {
       "deferred": {
-        "compatibleParallel": "按中文活动正则判定能否并行。PR B 改为模型给受限类别、服务端硬矩阵校验后重新分类。",
+        "compatibleParallel": "模型分类后的并行硬矩阵，replanning-rules.test.ts 已穷举全部组合。第 5 步按属性测试清单重新分类。",
         "fitsAdjustment": "调整写前复核。确定性规则，纳入 PR B 确定性底座属性测试审计。"
       }
     },
@@ -32,7 +32,6 @@
     "src/core/planning-preferences.ts": {
       "property": ["PlanConstraints"],
       "deferred": {
-        "durationMinutes": "PR A 时长解析，PR B 导出给调整复用。数值换算规则纳入 PR B 确定性底座属性测试审计。",
         "deadlineClocks": "PR A 中文时刻正则。按拍板 2 本轮不改，PR B 受限模型抽取稳定后再决定是否统一。",
         "reviewPreferences": "PR A 偏好正则复核。按拍板 2 本轮不改，PR B 受限模型抽取稳定后再决定是否统一。"
       }
@@ -51,8 +50,8 @@
     },
     "src/core/replanning.ts": {
       "deferred": {
-        "shiftDay": "按中文正则解析改期请求。PR B 受限模型抽取替换后重新分类。",
-        "parallel": "按中文正则解析并行请求。PR B 受限模型抽取替换后重新分类。",
+        "shiftDay": "已改为接收模型给出的结构化顺延或改期请求。第 5 步补属性测试。",
+        "parallel": "已改为接收模型给出的结构化并行请求并经硬矩阵校验。第 5 步补属性测试。",
         "handleOverlap": "重叠日程的确定性调整建议。确定性规则，纳入 PR B 确定性底座属性测试审计。",
         "continueTomorrow": "未完成任务的确定性续排建议。确定性规则，纳入 PR B 确定性底座属性测试审计。"
       }
@@ -65,9 +64,10 @@
         "CalendarEventSchema": "结构声明。起止时间规则委托给已属性测试的 range。"
       }
     },
-    "src/core/task-reference.ts": {
+    "src/core/turn-intent.ts": {
       "deferred": {
-        "shortNames": "中文分词与同义词匹配任务名。PR B 受限模型抽取稳定后决定保留或移除。"
+        "TurnIntentSchema": "模型读取聊天消息的受限结构，turn-intent.test.ts 有接受与拒绝示例。第 5 步补属性测试。",
+        "checkProgress": "进度写入的服务端复核，turn-intent.test.ts 有示例测试。第 5 步补属性测试。"
       }
     }
   }

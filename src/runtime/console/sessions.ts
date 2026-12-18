@@ -3,11 +3,13 @@ import {trace, ROOT_CONTEXT, SpanStatusCode, type Span} from '@opentelemetry/api
 import {openJournal, type Profile} from '../../adapters/console-store.ts';
 import {createReviewClock} from '../../control-plane/review-clock.ts';
 import {createReplanning} from '../../control-plane/replanning-session.ts';
-import {interactionState} from '../../control-plane/interaction.ts';
 import {consoleCalendar} from '../../adapters/console-calendar.ts';
 import {Scenario} from './scenarios.ts';
 import {HardPreferencesSchema, SoftStyleMemorySchema} from '../../core/schemas.ts';
-import {planningFixture} from '../../adapters/console-model.ts';
+import {consoleModel} from '../../adapters/console-model.ts';
+import {interpret} from '../../control-plane/turn-agent.ts';
+import type {Usage} from '../../control-plane/model-turn.ts';
+import type {TurnInput} from '../../core/turn-intent.ts';
 import {instant, nowInDefaultZone} from '../../core/calendar-time.ts';
 import type {CalendarChange, Decision, Exchange, ModelMode, SessionState, Summary} from '../../core/console-contracts.ts';
 import type {Replay} from '../../core/planning.ts';
@@ -22,6 +24,8 @@ export type Settings = {
   development: boolean;
   diagnostics?: boolean;
   exportTraces?: boolean;
+  /** Offline replies for reading chat turns. Tests script them; otherwise every message goes to planning. */
+  intents?: (input: TurnInput) => unknown;
 };
 
 export class ConsoleError extends Error {
@@ -40,7 +44,7 @@ export async function openSession(profile: Profile, settings: Settings, data: st
   const owner = 'console';
   // The per-session queue permits one reply at a time. Only the journal retains history.
   let answer: PlanningReply | undefined;
-  let current: {runId: string; entries: Replay[]; span: Span} | undefined;
+  let current: {runId: string; entries: Replay[]; span: Span; usage?: Usage} | undefined;
   const cleanup: Array<() => void | Promise<void>> = [];
   const release = async () => {
     const errors: unknown[] = [];
@@ -54,7 +58,7 @@ export async function openSession(profile: Profile, settings: Settings, data: st
       env: settings.env, now: clock,
       telemetryMode: settings.exportTraces && profile.model !== 'mock' ? 'auto' : 'memory',
       modelOptions: {
-        offlineResponse: planningFixture, boundedPlanning: true,
+        offlineResponse: consoleModel(settings.intents), boundedPlanning: true,
         parentContext: () => current ? trace.setSpan(ROOT_CONTEXT, current.span) : undefined,
       },
     });
@@ -63,6 +67,7 @@ export async function openSession(profile: Profile, settings: Settings, data: st
     cleanup.push(() => simulator.close());
     const journal = openJournal(data);
     cleanup.push(journal.close);
+    const model = () => profile.model === 'pro' ? host.strongModel : host.fastModel;
     const session = createPlanningSession({
       ...host, owner, onReplay,
       async respond(reply) { answer = reply; },
@@ -70,9 +75,17 @@ export async function openSession(profile: Profile, settings: Settings, data: st
         tasks: createHash('sha256').update(JSON.stringify(simulator.tasks().map(t => [t.id, t.version]))).digest('hex'),
         soft: createHash('sha256').update(JSON.stringify(host.store.getSoftStyleMemory().notes)).digest('hex'),
       })},
-      get fastModel() { return profile.model === 'pro' ? host.strongModel : host.fastModel; },
+      get fastModel() { return model(); },
     });
-    const adjustments = createReplanning(host.store,simulator.agent,clock);
+    const adjustments = createReplanning(host.store,simulator.agent,clock,input =>
+      interpret(host.harness, model(), input, usage => {
+        if (current) current.usage = usage;
+        settings.log({sessionId: id, runId: current?.runId, operation: 'model', usage});
+      }).catch(error => {
+        settings.log({sessionId: id, runId: current?.runId, operation: 'interpret_failed',
+          type: error instanceof SyntaxError ? 'invalid-json' : error?.name === 'ZodError' ? 'schema' : 'model'});
+        throw error;
+      }));
     adjustments.keepOverlaps(journal.contains);
     const review = await createReviewClock(host);
     await review.tick();
@@ -208,19 +221,12 @@ export async function openSession(profile: Profile, settings: Settings, data: st
     const start = performance.now();
     settings.log({sessionId: id, runId, traceId, operation: event.kind, model});
     try {
-      // Capture only explicit unscheduled requests. Ordinary goals still go through
-      // the bounded planning turn with the current draft and up to three clarifications.
-      const task = typeof input === 'string' && /^(?:帮我)?(?:记一下|记下|记个待办|添加待办|待办)[，,：:\s]*(?:有空(?:的?时候)?再?)?(.{1,100})$|^有空(?:的?时候)?再?(.{1,100})$/.exec(input);
-      const title = task && (task[1] || task[2]).trim();
-      let local:ReturnType<typeof adjustments.receive>;
+      let local:Awaited<ReturnType<typeof adjustments.receive>>;
       if (!journal.seen(eventId)) {
         if (typeof input !== 'string' && adjustments.unresolved()) {
           local={kind:'adjustment',text:'请先核对未决日程，日历未变。'};
-        } else if (title && !interactionState(store).read().goal && !adjustments.unresolved() && !/(?:今天|明天|后天|周[一二三四五六日天]|截止|\d[:：点]|\d{4}-\d{2})/.test(title)) {
-          simulator.saveTask({requestId: 'chat-'+createHash('sha256').update(eventId).digest('hex'), title});
-          local={kind:'task',text:'已记下待排期任务「'+title+'」，日历未变。'};
         } else if (typeof input==='string') {
-          local=adjustments.receive(input,eventId);
+          local=await adjustments.receive(input,eventId);
         }
         if (!local) await session.receive(event);
       }
@@ -232,7 +238,7 @@ export async function openSession(profile: Profile, settings: Settings, data: st
         proposal: reply?.kind === 'proposal' ? reply.plan.id : undefined, elapsedMs: Math.round(performance.now() - start),
         writes: entries.filter(r => r.operation === 'create').length,
         verified: entries.filter(r => r.operation === 'readback' && r.outcome === 'verified').length,
-        model: entries.find(r => r.usage)?.usage?.model,
+        model: entries.find(r => r.usage)?.usage?.model ?? current.usage?.model,
         outcome: reply || local ? entries.at(-1)?.operation ?? 'reply' : 'duplicate',
         ...local,
       };
