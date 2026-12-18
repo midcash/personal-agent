@@ -14,6 +14,11 @@ function main(): number {
     ['typescript/bin/tsc', '-p', 'tsconfig.json'],
     ['eslint/bin/eslint.js', '.', '--max-warnings', '0'],
     ['dependency-cruiser/bin/dependency-cruiser.mjs', '--config', '.dependency-cruiser.mjs', 'src'],
+    // Dead code: unused files, exports, types and dependencies, counting tests as users.
+    // knip.json declares production entries that its hints would wrongly call redundant here.
+    ['knip/bin/knip.js', '--no-progress', '--no-config-hints'],
+    // Production code and dependencies must be reachable without tests.
+    ['knip/bin/knip.js', '--no-progress', '--production', '--include', 'files,dependencies'],
   ];
   for (const [bin, ...args] of steps) {
     const program = path.join(ROOT, 'node_modules', bin);

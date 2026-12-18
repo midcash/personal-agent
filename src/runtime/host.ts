@@ -7,7 +7,6 @@ import {
   createRegistry,
   type ModelRef,
   type Storage,
-  type Wake,
 } from '@earendil-works/pi-durable';
 import {openNodeSqliteStorage} from '@earendil-works/pi-durable/storage/sqlite/node';
 import {currentTimeMs, instant} from '../core/calendar-time.ts';
@@ -18,8 +17,7 @@ import {openControlPlaneStore, type ControlPlaneStore} from '../adapters/sqlite-
 import {createTelemetry, type TelemetryRuntime} from '../adapters/telemetry.ts';
 import {createFoundationExtension} from '../control-plane/foundation-agent.ts';
 
-export class LocalSqliteRuntimeAdapter implements DurableRuntimeAdapter {
-  readonly kind = 'local-sqlite' as const;
+class LocalSqliteRuntimeAdapter implements DurableRuntimeAdapter {
   private readonly sessionDbPath: string;
   private storage?: Storage;
 
@@ -39,31 +37,6 @@ export class LocalSqliteRuntimeAdapter implements DurableRuntimeAdapter {
   }
 }
 
-type CloudflareDoBinding = Required<Omit<DurableRuntimeAdapter, 'kind'>>;
-
-/** The binding owns the platform alarm. The control-plane store is still local. */
-export class CloudflareDoRuntimeAdapter implements DurableRuntimeAdapter {
-  readonly kind = 'cloudflare-do' as const;
-  private readonly binding?: CloudflareDoBinding;
-
-  constructor(binding?: CloudflareDoBinding) {
-    this.binding = binding;
-  }
-
-  async openStorage(): Promise<Storage> {
-    if (!this.binding) throw new Error('CloudflareDoRuntimeAdapter requires a Cloudflare Durable Object SQLite binding');
-    return this.binding.openStorage();
-  }
-
-  onWake(wake: Wake): void {
-    this.binding?.onWake(wake);
-  }
-
-  async close(): Promise<void> {
-    await this.binding?.close();
-  }
-}
-
 export interface ChronoMindHost {
   readonly now: () => number;
   readonly dataDir: string;
@@ -74,7 +47,7 @@ export interface ChronoMindHost {
   readonly models: ConfiguredModels;
   readonly fastModel: ModelRef;
   readonly strongModel: ModelRef;
-  readonly counts: {model: number; tool: number};
+  readonly counts: {model: number};
   close(): Promise<void>;
 }
 
@@ -161,7 +134,7 @@ export async function startChronoMindHost(
         'Cannot mix offline and real-model mode in the same --data directory; use a separate --data directory',
       );
     }
-    const counts = {model: 0, tool: 0};
+    const counts = {model: 0};
     const requested = deps.telemetryMode ?? (offline ? 'noop' : 'auto');
     const telemetry = createTelemetry({
       mode: offline && deps.blockNetworkInOffline && requested === 'auto' ? 'noop' : requested,
@@ -173,12 +146,7 @@ export async function startChronoMindHost(
       counts.model++;
     }, env, tracer, deps.modelOptions);
 
-    const extension = createFoundationExtension(
-      () => {
-        counts.tool++;
-      },
-      {offline, now, tracer},
-    );
+    const extension = createFoundationExtension({now});
     const registry = createRegistry();
     registry.install(extension);
 
@@ -192,7 +160,6 @@ export async function startChronoMindHost(
         models: configuredModels.models,
         registry,
         now,
-        onWake: runtimeAdapter.onWake?.bind(runtimeAdapter),
         settings: {retry: {maxRetries: 0}, toolExecution: 'sequential'},
       },
       ctx,

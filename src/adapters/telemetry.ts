@@ -8,7 +8,6 @@ import {
   type Tracer,
 } from '@opentelemetry/api';
 import type {AssistantMessageEventStream} from '@earendil-works/pi-ai';
-import type {ToolRegistration} from '@earendil-works/pi-durable';
 import {OTLPTraceExporter} from '@opentelemetry/exporter-trace-otlp-http';
 import {resourceFromAttributes} from '@opentelemetry/resources';
 import {
@@ -20,7 +19,7 @@ import {
 } from '@opentelemetry/sdk-trace';
 
 export const DEFAULT_LANGFUSE_OTLP_ENDPOINT = 'https://cloud.langfuse.com/api/public/otel';
-export const SERVICE_NAME = 'chronomind-harness';
+const SERVICE_NAME = 'chronomind-harness';
 
 export interface OtlpConfig {
   readonly enabled: boolean;
@@ -195,25 +194,6 @@ export function traceModelStream(
     endOperation(span, 'request_error');
     throw error;
   }
-}
-
-export function traceTool(tracer: Tracer, tool: ToolRegistration): ToolRegistration {
-  return {
-    ...tool,
-    async execute(args, api, context) {
-      const span = tracer.startSpan(`execute_tool ${tool.name}`, {
-        attributes: {'gen_ai.operation.name': 'execute_tool', 'gen_ai.tool.name': tool.name},
-      });
-      try {
-        const result = await tool.execute(args, api, context);
-        endOperation(span, result.isError ? 'tool_error' : undefined);
-        return result;
-      } catch (error) {
-        endOperation(span, 'tool_error');
-        throw error;
-      }
-    },
-  };
 }
 
 export interface GenAiSpanMeta {

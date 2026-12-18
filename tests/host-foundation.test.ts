@@ -7,15 +7,12 @@ import os from 'node:os';
 import path from 'node:path';
 import {SpanStatusCode} from '@opentelemetry/api';
 import {BACKGROUND_CONTEXT as ctx} from '@earendil-works/chord/context';
-import type {ConversationId, Wake} from '@earendil-works/pi-durable';
+import type {ConversationId} from '@earendil-works/pi-durable';
 import {openNodeSqliteStorage} from '@earendil-works/pi-durable/storage/sqlite/node';
-import {describe, test, vi, onTestFinished} from 'vitest';
+import {describe, test, onTestFinished} from 'vitest';
 import {currentTimeMs} from '../src/core/calendar-time.ts';
-import {
-  CloudflareDoRuntimeAdapter,
-  startChronoMindHost,
-} from '../src/runtime/host.ts';
-import {createFoundationAgentChange, createFoundationExtension, StudyAlarmTask} from '../src/control-plane/foundation-agent.ts';
+import {startChronoMindHost} from '../src/runtime/host.ts';
+import {StudyAlarmTask} from '../src/control-plane/foundation-agent.ts';
 
 function tempOptions() {
   const data = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-pr1-'));
@@ -51,7 +48,7 @@ describe('ChronoMind pi-durable host foundation', () => {
           assert.ok(model);
           const auth = await models.getAuth(model);
           assert.ok(auth?.auth.apiKey === expected);
-          assert.deepEqual(host.counts, {model: 0, tool: 0});
+          assert.deepEqual(host.counts, {model: 0});
         }
       } finally {
         await second.close();
@@ -80,10 +77,6 @@ describe('ChronoMind pi-durable host foundation', () => {
       const guarded = await startChronoMindHost(tempOptions(), {...exporter, blockNetworkInOffline: true});
       try {
         assert.equal(guarded.telemetry.mode, 'noop');
-        const conv = await guarded.harness.root(ctx, {agent: {model: guarded.fastModel}});
-        await (await conv.submit({type: 'input', content: '/search local-only'}, ctx)).wait(ctx);
-        const {messages} = await conv.context(ctx);
-        assert.ok(messages.some(m => m.role === 'toolResult' && m.isError));
         assert.deepEqual(await (await fetch(url)).json(), {});
       } finally {
         await guarded.close();
@@ -109,27 +102,25 @@ describe('ChronoMind pi-durable host foundation', () => {
     assert.equal(net.Socket.prototype.connect, originalConnect);
   });
 
-  test('actual conversation records one span per model stream and failed offline tool without copying content', async () => {
+  test('actual conversation records one span per model stream without copying content', async () => {
     const host = await startChronoMindHost(tempOptions(), {telemetryMode: 'memory'});
     try {
       const conv = await host.harness.root(ctx, {agent: {model: host.fastModel}});
-      for (const content of ['hello', '/search private-query']) {
+      for (const content of ['hello', 'private-query']) {
         const submission = await conv.submit({type: 'input', content}, ctx);
         assert.equal((await submission.wait(ctx)).status, 'done');
       }
       await conv.waitForIdle(ctx);
-      assert.deepEqual(host.counts, {model: 3, tool: 1});
+      assert.deepEqual(host.counts, {model: 2});
       const spans = host.telemetry.getFinishedSpans();
-      assert.deepEqual(spans.map(span => span.attributes['gen_ai.operation.name']), ['chat', 'chat', 'execute_tool', 'chat']);
-      for (const span of spans.filter(s => s.attributes['gen_ai.operation.name'] === 'chat')) {
+      assert.deepEqual(spans.map(span => span.attributes['gen_ai.operation.name']), ['chat', 'chat']);
+      for (const span of spans) {
         assert.equal(span.status.code, SpanStatusCode.OK);
         assert.equal(span.attributes['gen_ai.request.model'], 'faux-1');
         assert.equal(span.attributes['gen_ai.provider.name'], 'faux');
         assert.equal(typeof span.attributes['gen_ai.usage.input_tokens'], 'number');
         assert.equal(typeof span.attributes['gen_ai.usage.output_tokens'], 'number');
       }
-      assert.equal(spans[2].attributes['gen_ai.tool.name'], 'web_search');
-      assert.equal(spans[2].status.code, SpanStatusCode.ERROR);
       assert.doesNotMatch(JSON.stringify(spans.map(s => [s.name, s.attributes, s.status, s.events])), /private-query/);
     } finally {
       await host.close();
@@ -157,13 +148,12 @@ describe('ChronoMind pi-durable host foundation', () => {
     assert.ok(currentTimeMs() >= before);
   });
 
-  test('two hosts keep independent clocks in durable prompts and store writes', async () => {
+  test('two hosts keep independent clocks in durable prompts and store timestamps', async () => {
     const before = Date.now();
     const first = await startChronoMindHost({...tempOptions(), nowFile: '2000-01-01T00:00:00.123Z'});
-    function assertWriteTime(store: typeof first.store, key: string, expected: string) {
-      assert.equal(store.beginIdempotency(key, 'external_write').acquired, true);
-      assert.equal(store.getIdempotency(key)?.createdAt, expected);
-    }
+    // An empty soft memory is stamped with the store clock.
+    const assertStoreTime = (store: typeof first.store, expected: string) =>
+      assert.equal(store.getSoftStyleMemory().updatedAt, expected);
     try {
       const second = await startChronoMindHost({...tempOptions(), nowFile: '2030-01-01T00:00:00Z'});
       try {
@@ -171,7 +161,7 @@ describe('ChronoMind pi-durable host foundation', () => {
           [first, '2000-01-01T08:00:00.123+08:00'],
           [second, '2030-01-01T08:00:00.000+08:00'],
         ] as const) {
-          assertWriteTime(host.store, 'clock-check', expected);
+          assertStoreTime(host.store, expected);
           const conv = await host.harness.root(ctx, {agent: {model: host.fastModel}});
           await (await conv.submit({type: 'input', content: 'hello'}, ctx)).wait(ctx);
           assert.ok(JSON.stringify((await conv.context(ctx)).messages).includes(expected));
@@ -179,39 +169,23 @@ describe('ChronoMind pi-durable host foundation', () => {
       } finally {
         await second.close();
       }
-      assertWriteTime(first.store, 'after-close', '2000-01-01T08:00:00.123+08:00');
+      assertStoreTime(first.store, '2000-01-01T08:00:00.123+08:00');
     } finally {
       await first.close();
     }
     assert.ok(currentTimeMs() >= before);
   });
 
-  test('host delegates storage and sleep deadlines to an injected DO binding', async () => {
-    const options = {...tempOptions(), nowFile: '2000-01-01T00:00:00Z'};
-    const wakes: Wake[] = [];
+  test('host opens session storage through an injected runtime adapter and closes it once', async () => {
+    const options = tempOptions();
     let closed = 0;
-    const runtimeAdapter = new CloudflareDoRuntimeAdapter({
+    const host = await startChronoMindHost(options, {runtimeAdapter: {
       openStorage: () => openNodeSqliteStorage(path.join(options.data, 'injected.sqlite')),
-      onWake: (wake: Wake) => wakes.push(wake),
       close: async () => { closed++; },
-    });
-    const host = await startChronoMindHost(options, {runtimeAdapter});
+    }});
     try {
       assert.ok(fs.existsSync(path.join(options.data, 'injected.sqlite')));
       assert.ok(!fs.existsSync(path.join(options.data, 'session.sqlite')));
-      const conv = await host.harness.root(ctx);
-      const until = Date.parse(options.nowFile) + 60_000;
-      const taskId = await conv.commit(tx => tx.createTask(StudyAlarmTask, {
-        taskKey: 'wake-test', conversationId: conv.id, until,
-      }, {ownership: {kind: 'conversation'}}), ctx);
-      host.harness.resume();
-      await vi.waitFor(() => assert.ok(wakes.some(wake => !wake.active && wake.at === until)));
-      await host.harness.abortTask(taskId, ctx);
-      await host.harness.waitForTask(taskId, ctx);
-      await vi.waitFor(() => {
-        const last = wakes.at(-1);
-        assert.ok(last && !last.active && last.at === undefined);
-      });
     } finally {
       await host.close();
       await host.close();
@@ -219,13 +193,27 @@ describe('ChronoMind pi-durable host foundation', () => {
     assert.equal(closed, 1);
   });
 
+  test('a study alarm that is already due fires once and completes', async () => {
+    const options = {...tempOptions(), nowFile: '2000-01-01T00:00:00Z'};
+    const host = await startChronoMindHost(options);
+    try {
+      const conv = await host.harness.root(ctx);
+      const taskId = await conv.commit(tx => tx.createTask(StudyAlarmTask, {
+        taskKey: 'due', conversationId: conv.id, until: Date.parse(options.nowFile),
+      }, {ownership: {kind: 'conversation'}}), ctx);
+      host.harness.resume();
+      const settled = await host.harness.waitForTask(taskId, ctx);
+      assert.deepEqual(settled.state.outcome, {status: 'completed', result: 'alarm:due'});
+    } finally {
+      await host.close();
+    }
+  });
+
   test('adapter startup or shutdown errors never strand the lock or skip cleanup', async () => {
     const options = tempOptions();
     let closed = 0;
     const runtimeAdapter = {
-      kind: 'cloudflare-do' as const,
       openStorage: async () => { throw new Error('open failed'); },
-      onWake: () => {},
       close: async () => { closed++; throw new Error('close failed'); },
     };
     await assert.rejects(async () => {
@@ -257,9 +245,8 @@ describe('ChronoMind pi-durable host foundation', () => {
           /Store is already in use/,
         );
 
-        const ext = createFoundationExtension(() => {}, {offline: true});
         const conv = await host1.harness.createConversation(
-          {ownership: {kind: 'ownerless'}, agent: createFoundationAgentChange(host1.fastModel, ext)},
+          {ownership: {kind: 'ownerless'}, agent: {model: host1.fastModel}},
           ctx,
         );
         convId = conv.id;
@@ -293,11 +280,5 @@ describe('ChronoMind pi-durable host foundation', () => {
     } finally {
       fs.rmSync(dir, {recursive: true, force: true});
     }
-  });
-
-  test('CloudflareDoRuntimeAdapter explicitly guards unattached cloud binding', async () => {
-    const cf = new CloudflareDoRuntimeAdapter();
-    assert.equal(cf.kind, 'cloudflare-do');
-    await assert.rejects(() => cf.openStorage(), /Cloudflare Durable Object SQLite binding/);
   });
 });

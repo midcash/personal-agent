@@ -9,9 +9,6 @@
     },
     "src/core/documents.ts": {
       "exempt": {
-        "SessionAlarms": "Harness 文档声明，没有独立规则。",
-        "ConversationMeta": "Harness 文档声明，没有独立规则。",
-        "ModelChanged": "Harness 日志条目声明，没有独立规则。",
         "AlarmFired": "Harness 日志条目声明，没有独立规则。"
       }
     },
@@ -19,9 +16,7 @@
       "property": ["parseHostOptions", "loadEnv"],
       "exempt": {
         "ALLOWED_ENV_KEYS": "允许键常量，由 loadEnv 的属性测试检查其约束。",
-        "feishuConfig": "飞书可选扩展的配置映射，由飞书离线回归覆盖。",
-        "HostModeSchema": "结构声明，经 parseHostOptions 的属性测试覆盖。",
-        "HostOptionsSchema": "结构声明，经 parseHostOptions 的属性测试覆盖。"
+        "feishuConfig": "飞书可选扩展的配置映射，由飞书离线回归覆盖。"
       }
     },
     "src/core/planning-preferences.ts": {
@@ -50,9 +45,7 @@
       "exempt": {
         "DEFAULT_HARD_PREFERENCES": "默认值常量，加载时经 HardPreferencesSchema 校验。",
         "SoftStyleMemorySchema": "结构声明，没有数值或时间窗口规则。",
-        "PreferenceProposalSchema": "结构声明，没有数值或时间窗口规则。",
-        "CalendarEventSchema": "结构声明。起止时间规则委托给已属性测试的 range。",
-        "SearchHitSchema": "结构声明，没有数值或时间窗口规则。"
+        "CalendarEventSchema": "结构声明。起止时间规则委托给已属性测试的 range。"
       }
     }
   }

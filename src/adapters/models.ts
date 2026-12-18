@@ -3,10 +3,9 @@ import {deepseekProvider} from '@earendil-works/pi-ai/providers/deepseek';
 import {
   fauxAssistantMessage,
   fauxProvider,
-  fauxToolCall,
   type FauxResponseFactory,
 } from '@earendil-works/pi-ai/providers/faux';
-import type {JsonObject, ModelRef} from '@earendil-works/pi-durable';
+import type {ModelRef} from '@earendil-works/pi-durable';
 import type {Context, Tracer} from '@opentelemetry/api';
 import {traceModelStream} from './telemetry.ts';
 
@@ -25,41 +24,10 @@ export interface ModelOptions {
   boundedPlanning?: boolean;
 }
 
-function parseOptionalJsonObject(raw: string): JsonObject | null {
-  try {
-    const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      return parsed as JsonObject;
-    }
-  } catch {
-    // Ignore non-JSON args.
-  }
-  return null;
-}
-
+// Offline hosts echo the latest user message. No tools are registered, so there are no tool calls to simulate.
 const respondOffline: FauxResponseFactory = request => {
-  const index = request.messages.findLastIndex(message => message.role === 'user');
-  const user = request.messages[index];
-  const text = user?.role === 'user' ? user.content : '';
-  const result = request.messages.slice(index + 1).findLast(message => message.role === 'toolResult');
-  if (result) {
-    return fauxAssistantMessage(
-      (result.isError ? '工具失败：' : '工具结果：') +
-        result.content.filter(block => block.type === 'text').map(block => block.text).join('\n'),
-    );
-  }
-
-  const [command = '', ...rest] = String(text).split(' ');
-  const rawArgs = rest.join(' ').trim();
-  if (command === '/search') {
-    const parsed = parseOptionalJsonObject(rawArgs);
-    return fauxAssistantMessage(fauxToolCall('web_search', parsed ?? {query: rawArgs}), {stopReason: 'toolUse'});
-  }
-  if (command === '/fetch') {
-    const parsed = parseOptionalJsonObject(rawArgs);
-    return fauxAssistantMessage(fauxToolCall('web_fetch', parsed ?? {url: rawArgs}), {stopReason: 'toolUse'});
-  }
-  return fauxAssistantMessage('离线回显（非真实模型）：' + text);
+  const user = request.messages.findLast(message => message.role === 'user');
+  return fauxAssistantMessage('离线回显（非真实模型）：' + (user?.role === 'user' ? user.content : ''));
 };
 
 export function configureModels(

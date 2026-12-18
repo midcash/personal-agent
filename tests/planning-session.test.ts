@@ -97,7 +97,7 @@ test('GOAL-01 PREF-01 CAL-01 REC-01 two real Harness turns, zero writes before t
   const card = f.messaging.sent.at(-1)?.card;
   expect(card?.bodyMarkdown).toContain('接口术语表');
   expect(card?.bodyMarkdown).toContain('可运行脚本');
-  expect(f.host.counts).toEqual({model: 2, tool: 0});
+  expect(f.host.counts).toEqual({model: 2});
   expect(f.host.telemetry.getFinishedSpans()).toHaveLength(2);
   await f.send(text('确认'));
   await f.send(text('确认 ' + plan.id, 'stranger'));

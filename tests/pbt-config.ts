@@ -9,7 +9,7 @@ import type {Parameters as FcParameters} from 'fast-check';
  *   PBT_SEED=<int>    -> replay or explore a specific integer seed
  *   PBT_RUNS=<int>    -> override run count for pure properties (and scale stateful runs)
  */
-export const DEFAULT_PBT_SEED = 20261207;
+const DEFAULT_PBT_SEED = 20261207;
 
 function parseSeedEnv(): number | 'random' {
   const raw = process.env.PBT_SEED?.trim();
