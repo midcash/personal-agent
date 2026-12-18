@@ -213,6 +213,8 @@
   "tests/replanning-rules.test.ts > DAY-02: bound and named extensions keep the same chain after the scheduled start, without retargeting",
   "tests/replanning-rules.test.ts > PLAN-01: respect goal slot limits, conserve odd minutes, leave an impossible total unscheduled",
   "tests/replanning-rules.test.ts > PLAN-01: split remaining work evenly within all caps even when today’s slot is still in progress",
+  "tests/replanning-session.property.test.ts > replanning conversation model > C-23/REC-01/REC-04: overlap prompts come first, one offer stands, a question lasts one turn, and turns replay",
+  "tests/replanning-session.test.ts > DAY-02: an extension answer bound to the running event is refused once that event has changed",
   "tests/replanning-session.test.ts > decision 1: answering the question about finished work reopens it instead of asking again",
   "tests/replanning.property.test.ts > an activity during a trip > CAL-06: a free future trip always takes an admitted light activity",
   "tests/replanning.property.test.ts > an activity during a trip > CAL-06: an offered activity sits inside a live parallel host, in an admitted pair, for the requested task and length",
