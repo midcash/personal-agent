@@ -139,7 +139,7 @@
   "tests/schemas-and-ports.test.ts > external port mocks > MemoryCalendar enforces primary read-only isolation and study sub-calendar idempotency",
   "tests/schemas-and-ports.test.ts > external port mocks > both calendars reject malformed, empty and inverted windows even with no events",
   "tests/schemas-and-ports.test.ts > external port mocks > calendar accepts UTC+8 clock output and preserves millisecond boundaries",
-  "tests/schemas-and-ports.test.ts > external port mocks > calendar seeds, queries, mutations and idempotent replays return independent snapshots",
+  "tests/schemas-and-ports.test.ts > external port mocks > calendar seeds, queries, creations and idempotent replays return independent snapshots",
   "tests/sqlite-store.test.ts > ControlPlaneStore (SQLite dedup and preferences) > Feishu event dedup and hard preferences survive reopening the store",
   "tests/sqlite-store.test.ts > ControlPlaneStore (SQLite dedup and preferences) > a new store skips retired tables, and an older store keeps them, their rows and its dedup records",
   "tests/sqlite-store.test.ts > ControlPlaneStore (SQLite dedup and preferences) > duplicate deliveries do not evict or refresh distinct Feishu events across restarts",

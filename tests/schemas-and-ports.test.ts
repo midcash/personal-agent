@@ -79,7 +79,7 @@ describe('external port mocks', () => {
     }
   });
 
-  test('calendar seeds, queries, mutations and idempotent replays return independent snapshots', async () => {
+  test('calendar seeds, queries, creations and idempotent replays return independent snapshots', async () => {
     const calendar = new MemoryCalendar();
     const start = '2026-12-12T09:00:00+08:00', end = '2026-12-12T10:00:00+08:00';
     const window = {startIso: start, endIso: end};
@@ -96,10 +96,8 @@ describe('external port mocks', () => {
     assert.equal(replay.title, 'Study');
     replay.title = 'changed';
     assert.equal((await calendar.listStudyEvents(window))[0].title, 'Study');
-    const updated = await calendar.updateStudyEvent(created.id, {title: 'Updated'}, 'update');
-    updated.title = 'edited';
     (await calendar.listStudyEvents(window))[0].title = 'changed';
-    assert.equal((await calendar.updateStudyEvent(created.id, {}, 'update')).title, 'Updated');
+    assert.equal((await calendar.listStudyEvents(window))[0].title, 'Study');
   });
 
   test('calendar accepts UTC+8 clock output and preserves millisecond boundaries', async () => {
@@ -109,9 +107,9 @@ describe('external port mocks', () => {
     const event = await calendar.createStudyEvent({title: 'Study', start, end, idempotencyKey: 'ms'});
     assert.deepEqual(await calendar.listStudyEvents({startIso: start, endIso: end}), [event]);
     assert.deepEqual(await calendar.listStudyEvents({startIso: end, endIso: '2026-12-12T01:00:01Z'}), []);
-    for (const invalid of ['2026-02-30T00:00:00.001Z', '2026-12-12T01:00:00.000', end]) {
+    for (const [i, invalid] of ['2026-02-30T00:00:00.001Z', '2026-12-12T01:00:00.000', end].entries()) {
       assert.equal(CalendarEventSchema.safeParse({...event, start: invalid}).success, false);
-      await assert.rejects(calendar.updateStudyEvent(event.id, {start: invalid}, 'bad'));
+      await assert.rejects(calendar.createStudyEvent({title: 'Study', start: invalid, end, idempotencyKey: 'bad-' + i}));
     }
     assert.deepEqual(await calendar.listStudyEvents({startIso: start, endIso: end}), [event]);
   });
@@ -126,14 +124,8 @@ describe('external port mocks', () => {
       timeZone: 'Etc/GMT-8',
     });
 
-    await assert.rejects(
-      () => calendar.updateStudyEvent(meeting.id, {title: 'Hijacked'}, 'idem-u1'),
-      /read-only primary calendar/,
-    );
-    await assert.rejects(
-      () => calendar.deleteStudyEvent(meeting.id, 'idem-d1'),
-      /read-only primary calendar/,
-    );
+    // Creation is the only mutation. Nothing can update or delete an event.
+    for (const method of ['updateStudyEvent', 'deleteStudyEvent']) assert.equal(method in calendar, false);
 
     const first = await calendar.createStudyEvent({
       title: 'Study Raft Election',
@@ -150,10 +142,8 @@ describe('external port mocks', () => {
 
     assert.equal(first.id, replay.id);
     assert.equal(first.calendarId, calendar.studyCalendarId);
-    const listed = await calendar.listStudyEvents({
-      startIso: '2026-12-12T00:00:00+08:00',
-      endIso: '2026-12-13T00:00:00+08:00',
-    });
-    assert.equal(listed.length, 1);
+    const day = {startIso: '2026-12-12T00:00:00+08:00', endIso: '2026-12-13T00:00:00+08:00'};
+    assert.equal((await calendar.listStudyEvents(day)).length, 1);
+    assert.deepEqual(await calendar.listPrimaryEvents(day), [meeting]);
   });
 });
