@@ -38,18 +38,15 @@
       }
     },
     "src/core/planning.ts": {
-      "property": ["needsClarification", "planPreferences"],
+      "property": [
+        "needsClarification", "planPreferences", "availability", "resolveDeadline", "revisedDeadline",
+        "planWindow", "schedule", "stillFits"
+      ],
       "exempt": {
         "IntentSchema": "模型输出结构声明。数值约束复用已属性测试的 PlanConstraints。"
       },
       "deferred": {
-        "availability": "排期与写前复核共用的可用时段判定。确定性规则，纳入 PR B 确定性底座属性测试审计。",
-        "reviewGoal": "依赖中文日期与偏好正则。按拍板 2 与 PR B 的受限模型抽取一起处理。",
-        "resolveDeadline": "确定性截止时间计算，纳入 PR B 确定性底座属性测试审计。",
-        "revisedDeadline": "确定性截止时间修订，纳入 PR B 确定性底座属性测试审计。",
-        "planWindow": "确定性排期窗口，纳入 PR B 确定性底座属性测试审计。",
-        "schedule": "确定性排期，纳入 PR B 确定性底座属性测试审计。",
-        "stillFits": "确定性写前复核，纳入 PR B 确定性底座属性测试审计。"
+        "reviewGoal": "依赖中文日期与偏好正则。按拍板 2 与 PR B 的受限模型抽取一起处理。"
       }
     },
     "src/core/replanning.ts": {
