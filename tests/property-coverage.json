@@ -65,10 +65,7 @@
       }
     },
     "src/core/turn-intent.ts": {
-      "deferred": {
-        "TurnIntentSchema": "模型读取聊天消息的受限结构，turn-intent.test.ts 有接受与拒绝示例。第 5 步补属性测试。",
-        "checkProgress": "进度写入的服务端复核，turn-intent.test.ts 有示例测试。第 5 步补属性测试。"
-      }
+      "property": ["TurnIntentSchema", "checkProgress"]
     }
   }
 }
