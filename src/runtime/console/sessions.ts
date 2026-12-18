@@ -3,7 +3,6 @@ import {trace, ROOT_CONTEXT, SpanStatusCode, type Span} from '@opentelemetry/api
 import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {MockFeishuMessagingAdapter} from '../../adapters/mocks.ts';
 import {consoleCalendar} from '../../adapters/console-calendar.ts';
 import {initialTime, type Scenario} from './scenarios.ts';
 import type {z} from 'zod';
@@ -12,7 +11,7 @@ import {planningFixture} from '../../adapters/console-model.ts';
 import {instant, nowInDefaultZone} from '../../core/calendar-time.ts';
 import type {Agenda, Decision, Exchange, ModelMode, SessionState, Summary} from '../../core/console-contracts.ts';
 import type {Replay} from '../../core/planning.ts';
-import type {FeishuInboundEvent} from '../../core/ports.ts';
+import type {PlanningInput, PlanningReply} from '../../core/planning-channel.ts';
 import {createPlanningSession} from '../../control-plane/planning-session.ts';
 import {startChronoMindHost, type ChronoMindHost} from '../host.ts';
 
@@ -35,7 +34,8 @@ export async function openSession(model: ModelMode, settings: Settings, scenario
   const id = randomUUID();
   const owner = 'console';
   const simulator = consoleCalendar();
-  const messaging = new MockFeishuMessagingAdapter();
+  // The serial queue allows one delivery at a time, so a single slot holds its reply.
+  let answer: PlanningReply | undefined;
   const clock = {ms: scenario ? instant(initialTime) : Date.now()};
   let replayCount = 0;
   // One active delivery per host. Explicit parentage also works across Harness callbacks.
@@ -61,7 +61,8 @@ export async function openSession(model: ModelMode, settings: Settings, scenario
     });
     const {fastModel, strongModel} = started;
     session = createPlanningSession({
-      ...started, owner, calendar: simulator.port, messaging, onReplay,
+      ...started, owner, calendar: simulator.port, onReplay,
+      async respond(reply) { answer = reply; },
       get fastModel() { return model === 'pro' ? strongModel : fastModel; },
     });
   } catch (error) {
@@ -133,12 +134,9 @@ export async function openSession(model: ModelMode, settings: Settings, scenario
   }
 
   async function deliver(input: string | Decision, eventId: string) {
-    const meta = {eventId, receivedAt: now(), senderId: owner};
-    const event: FeishuInboundEvent = typeof input === 'string'
-      ? {...meta, kind: 'text_message', text: input}
-      : {...meta, kind: 'card_action', action: {
-          actionType: input.action, taskId: input.proposalId, stateVersion: input.version,
-        }};
+    const event: PlanningInput = typeof input === 'string'
+      ? {eventId, senderId: owner, kind: 'text', text: input}
+      : {eventId, senderId: owner, kind: 'decision', decision: input};
     const runId = randomUUID();
     const entries: Replay[] = [];
     const span = host.telemetry.tracer.startSpan('console.' + event.kind, {
@@ -147,17 +145,16 @@ export async function openSession(model: ModelMode, settings: Settings, scenario
     const traceId = span.spanContext().traceId;
     const offset = replayCount;
     current = {runId, entries, span};
-    const before = messaging.sent.length;
     const start = performance.now();
     settings.log({sessionId: id, runId, traceId, operation: event.kind, model});
     try {
       await session.receive(event);
-      const reply = messaging.sent[before];
+      const reply = answer;
       const plan = store.latestPlan();
       const result: Exchange = {
         runId, user: typeof input === 'string' ? input : (input.action === 'confirm' ? '确认' : '拒绝') + '安排 v' + input.version,
-        text: reply?.text ?? (reply?.card ? reply.card.bodyMarkdown.split('\n')[0] : ''),
-        proposal: reply?.card?.actions?.[0]?.taskId, elapsedMs: Math.round(performance.now() - start),
+        text: reply?.kind === 'proposal' ? reply.reason : reply?.text ?? '',
+        proposal: reply?.kind === 'proposal' ? reply.plan.id : undefined, elapsedMs: Math.round(performance.now() - start),
         writes: entries.filter(r => r.operation === 'create').length,
         verified: entries.filter(r => r.operation === 'readback' && r.outcome === 'verified').length,
         model: entries.find(r => r.usage)?.usage?.model,
@@ -186,6 +183,7 @@ export async function openSession(model: ModelMode, settings: Settings, scenario
       span.setStatus({code:SpanStatusCode.ERROR});
       throw error;
     } finally {
+      answer = undefined;
       span.end();
       host.telemetry.resetMemorySpans();
       current = undefined;

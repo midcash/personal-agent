@@ -58,7 +58,7 @@ export interface ControlPlaneStore {
   getMeta(key: string): string | undefined;
   setMeta(key: string, value: string): void;
 
-  /** Returns true if this Feishu event_id is newly recorded, false if duplicate. */
+  /** Returns true if this channel event ID is newly recorded, false if duplicate. */
   recordInboundEventOnce(eventId: string): boolean;
 
   /** Hard preferences and soft style memory. */

@@ -1,7 +1,10 @@
+import {randomUUID} from 'node:crypto';
 import {Client, defaultHttpInstance, EventDispatcher, WSClient} from '@larksuiteoapi/node-sdk';
 import {z} from 'zod';
 import {DEFAULT_TIME_ZONE, instant, nowInDefaultZone, range} from '../core/calendar-time.ts';
-import type {FeishuCardMessage, FeishuInboundEvent, FeishuMessagingPort, PlanningCalendar} from '../core/ports.ts';
+import type {Plan} from '../core/planning.ts';
+import type {PlanningInput, PlanningReply} from '../core/planning-channel.ts';
+import type {PlanningCalendar} from '../core/ports.ts';
 import type {CalendarEvent} from '../core/schemas.ts';
 
 // The SDK treats LoggerLevel.fatal (0) as unset. Never print raw provider diagnostics.
@@ -13,6 +16,17 @@ export interface FeishuOptions {
   appSecret: string;
   owner: string;
   calendarId: string;
+}
+
+export function feishuConfig(env: Record<string, string | undefined>): FeishuOptions {
+  const calendarId = env.FEISHU_CALENDAR_ID || env.FEISHU_STUDY_CALENDAR_ID;
+  if (env.FEISHU_STUDY_CALENDAR_ID && calendarId !== env.FEISHU_STUDY_CALENDAR_ID) {
+    throw new Error('Conflicting Feishu calendars');
+  }
+  return z.object({
+    appId: z.string().trim().min(1), appSecret: z.string().trim().min(1),
+    owner: z.string().regex(/^ou_[\w-]+$/), calendarId: z.string().regex(/^[\w.@-]+$/),
+  }).parse({appId: env.FEISHU_APP_ID, appSecret: env.FEISHU_APP_SECRET, owner: env.FEISHU_OWNER_OPEN_ID, calendarId});
 }
 
 function dataOf<T>(result: {code?: number; data?: T}): T {
@@ -112,31 +126,41 @@ export async function openPlanningCalendar(client: Client, owner: string, calend
   };
 }
 
-function renderCard(card: FeishuCardMessage) {
+// Buttons keep the original value shape, so cards already in the chat stay actionable.
+function proposalCard(plan: Plan, reason: string) {
+  const {id, version, preferences: p} = plan;
+  const times = (s: string) => s.slice(0, 16).replace('T', ' ');
+  const body = [
+    reason, '截止 ' + times(plan.deadline) + '（UTC+8）',
+    ...plan.slots.map((s, i) => (i + 1) + '. ' + times(s.start) + '–' + s.end.slice(11, 16) + ' ' + s.title + ' → ' + s.output),
+    '勿扰 ' + p.quietHours.start + '–' + p.quietHours.end + '，每日上限 ' + p.dailyCapMinutes + ' 分钟，缓冲 ' + p.bufferMinutes + ' 分钟。',
+    plan.goal.soft.length ? '偏好 · ' + plan.goal.soft.join('、') : '',
+    '仅创建以上日程。回复「确认 ' + id + '」或「拒绝 ' + id + '」，也可直接说明修改意见。',
+  ].filter(Boolean).join('\n');
   return {
-    header: {title: {tag: 'plain_text', content: card.title}},
+    header: {title: {tag: 'plain_text', content: '待确认 · ' + plan.goal.goal}},
     elements: [
-      {tag: 'div', text: {tag: 'lark_md', content: card.bodyMarkdown}},
-      {tag: 'action', actions: card.actions?.map(({label, ...value}) => ({
-        tag: 'button', text: {tag: 'plain_text', content: label}, value,
+      {tag: 'div', text: {tag: 'lark_md', content: body}},
+      {tag: 'action', actions: (['confirm', 'reject'] as const).map(actionType => ({
+        tag: 'button', text: {tag: 'plain_text', content: actionType === 'confirm' ? '确认安排' : '拒绝'},
+        value: {actionType, taskId: id, stateVersion: version},
       }))},
     ],
   };
 }
 
-export function feishuReplies(client: Client, owner: string): Pick<FeishuMessagingPort, 'sendText' | 'sendCard'> {
-  async function send(recipient: string, kind: 'text' | 'interactive', content: unknown, uuid: string) {
-    if (recipient !== owner) throw new Error('Unexpected recipient');
+/** Renders each planning reply for Feishu and sends it only to the bound owner. */
+export function feishuReplies(client: Client, owner: string) {
+  return async (reply: PlanningReply) => {
+    const [kind, content] = reply.kind === 'text'
+      ? ['text', {text: reply.text}] as const
+      : ['interactive', proposalCard(reply.plan, reply.reason)] as const;
     const result = dataOf(await client.im.message.create({
       params: {receive_id_type: 'open_id'},
-      data: {receive_id: owner, msg_type: kind, content: JSON.stringify(content), uuid},
+      data: {receive_id: owner, msg_type: kind, content: JSON.stringify(content), uuid: randomUUID()},
     }));
     if (!result.message_id) throw new Error('Missing message receipt');
     return {messageId: result.message_id};
-  }
-  return {
-    sendText: (to, text, key) => send(to, 'text', {text}, key),
-    sendCard: (to, card, key) => send(to, 'interactive', renderCard(card), key),
   };
 }
 
@@ -149,7 +173,7 @@ const click = z.object({
 });
 
 // Return a transport ACK immediately. Only the application can report calendar success.
-export function inboundHandlers(owner: string, enqueue: (event: FeishuInboundEvent) => void) {
+export function inboundHandlers(owner: string, enqueue: (input: PlanningInput) => void) {
   return {
     'im.message.receive_v1'(raw: {sender: {sender_id?: {open_id?: string}; sender_type: string};
       message: {message_type: string; chat_type: string; message_id: string; content: string}}) {
@@ -159,14 +183,14 @@ export function inboundHandlers(owner: string, enqueue: (event: FeishuInboundEve
       let body;
       try { body = JSON.parse(message.content); } catch { return; }
       if (typeof body?.text !== 'string') return;
-      enqueue({kind: 'text_message', text: body.text, senderId: owner, receivedAt: nowInDefaultZone(),
-        eventId: 'message:' + message.message_id});
+      enqueue({kind: 'text', text: body.text, senderId: owner, eventId: 'message:' + message.message_id});
     },
     'card.action.trigger'(raw: unknown) {
       const parsed = click.safeParse(raw);
       if (!parsed.success || parsed.data.operator.open_id !== owner) return {};
-      enqueue({kind: 'card_action', action: parsed.data.action.value, senderId: owner,
-        eventId: 'card:' + parsed.data.event_id, receivedAt: nowInDefaultZone()});
+      const {actionType: action, taskId: proposalId, stateVersion: version} = parsed.data.action.value;
+      enqueue({kind: 'decision', decision: {action, proposalId, version}, senderId: owner,
+        eventId: 'card:' + parsed.data.event_id});
       return {toast: {type: 'info', content: '已收到操作，结果请看私聊消息。'}};
     },
   };
@@ -182,7 +206,7 @@ export function feishuClient({appId, appSecret}: FeishuOptions, localTestPort?: 
     httpInstance: httpInstance as ConstructorParameters<typeof Client>[0]['httpInstance']});
 }
 
-export async function listenFeishu(config: FeishuOptions, enqueue: (event: FeishuInboundEvent) => void,
+export async function listenFeishu(config: FeishuOptions, enqueue: (input: PlanningInput) => void,
   signal: AbortSignal, ready: () => void) {
   const dispatcher = new EventDispatcher({logger}).register(inboundHandlers(config.owner, enqueue));
   let finish!: () => void;
