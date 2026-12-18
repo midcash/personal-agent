@@ -86,6 +86,8 @@ export function checkProgress(text: string, claims: readonly ProgressClaim[],
     questions.add(question);
   };
   const merged = new Map<string, {task: LocalTask; patch: Patch}>();
+  // A field that quoted claims give different values for is a contradiction. Ask, and record neither value.
+  const contested = new Map<string, Set<(typeof fields)[number]>>();
   for (const {task, quote, ...claim} of claims) {
     if (!source.includes(plain(quote))) {
       doubt(task, '请说明「' + task.title + '」的进度或剩余时长。');
@@ -95,12 +97,16 @@ export function checkProgress(text: string, claims: readonly ProgressClaim[],
     for (const key of fields) if (claim[key] !== undefined) Object.assign(patch, {[key]: claim[key]});
     if (patch.remainingWork && !source.includes(plain(patch.remainingWork))) delete patch.remainingWork;
     const old = merged.get(task.id)?.patch ?? {};
-    if (fields.some(key => old[key] !== undefined && patch[key] !== undefined && old[key] !== patch[key])) {
+    const clash = fields.filter(key => old[key] !== undefined && patch[key] !== undefined && old[key] !== patch[key]);
+    if (clash.length) {
       doubt(task, '请核对「' + task.title + '」的最新进度和剩余工作量。');
-    } else merged.set(task.id, {task, patch: {...old, ...patch}});
+      contested.set(task.id, new Set([...contested.get(task.id) ?? [], ...clash]));
+    }
+    merged.set(task.id, {task, patch: {...patch, ...old}});
   }
   const changes: ProgressCheck['changes'] = [];
   for (const {task, patch} of merged.values()) {
+    for (const key of contested.get(task.id) ?? []) delete patch[key];
     if (unclear.has(task.id)) {
       if (task.progress === 'done') continue;
       // An open question never completes the task or leaves an old estimate to drive a continuation.

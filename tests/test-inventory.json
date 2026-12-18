@@ -253,6 +253,7 @@
   "tests/turn-intent.test.ts > REVIEW-02: several quoted corrections are recorded, and completion leaves nothing to schedule",
   "tests/turn-intent.test.ts > REVIEW-02: states stay distinct and actual time alone never implies completion",
   "tests/turn-intent.test.ts > conflicting evidence prompts for clarification instead of recording both",
+  "tests/turn-intent.test.ts > decision 1: a contradicted field is recorded from neither claim, in either order",
   "tests/turn-intent.test.ts > decision 1: reopening finished work asks first, unless the last question asked about that task",
   "tests/turn-intent.test.ts > the reading schema admits only references, enums, whole minutes, clock times and short quotes"
 ]

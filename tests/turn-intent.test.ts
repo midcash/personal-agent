@@ -92,6 +92,19 @@ test('PLAN-01: contradictory values for one task ask and clear the estimate inst
   expect(doneButMore.question).toContain('整理讲稿');
 });
 
+test('decision 1: a contradicted field is recorded from neither claim, in either order', () => {
+  // Shrunk from the property test (seeds 20261918 and 20261919).
+  const text = '联调花了半小时，不对，联调其实完全没花时间，还要 30 分钟';
+  const a = claim(joint, '联调花了半小时', {actualMinutes: 30, progress: 'partial'});
+  const b = claim(joint, '联调其实完全没花时间', {actualMinutes: 0});
+  const c = claim(joint, '还要 30 分钟', {remainingMinutes: 30});
+  for (const claims of [[a, b, c], [c, b, a], [b, a, c]]) {
+    const result = checkProgress(text, claims);
+    expect(result.changes).toEqual([{id: '0', version: 2, title: '接口联调', progress: 'partial', remainingMinutes: null}]);
+    expect(result).toMatchObject({question: expect.stringContaining('接口联调'), clarifyIds: ['0']});
+  }
+});
+
 test('conflicting evidence prompts for clarification instead of recording both', () => {
   const result = checkProgress('联调实际花了30分钟，完全没开始。', [
     claim(joint, '联调实际花了30分钟，完全没开始', {actualMinutes: 30, progress: 'not-started'}),
