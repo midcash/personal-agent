@@ -193,9 +193,10 @@ export function createReplanning(store:ControlPlaneStore, calendar:ReplanningCal
       progress.clarifyIds?.includes(t.id) || (draft.waiting.includes(t.id) && !updated.includes(t))));
     if (progress.question || waiting.length) {
       const question=progress.question ?? waiting.map(t=>'「'+t.title+'」').join('、')+'还需要多少时间？';
+      // The question covers finished work it asks to reopen, which is never waiting for an estimate.
       interaction.update(state=>{
         state.review={...draft,ids,waiting:waiting.map(t=>t.id)};
-        state.focus={question,tasks:waiting.map(t=>t.id)};
+        state.focus={question,tasks:[...new Set([...waiting.map(t=>t.id),...progress.clarifyIds??[]])]};
       });
       return {kind:'progress',text:summary+question};
     }
