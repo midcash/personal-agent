@@ -7,6 +7,7 @@ import type {PlanningInput, PlanningReply} from '../core/planning-channel.ts';
 import type {PlanningCalendar} from '../core/ports.ts';
 import type {ControlPlaneStore} from '../adapters/sqlite-store.ts';
 import {decompose} from './goal-agent.ts';
+import {interactionState} from './interaction.ts';
 import {outcomes, reconcile, snapshot, writeApproved} from './calendar-write.ts';
 
 interface Dependencies {
@@ -52,6 +53,7 @@ export function createPlanningSession(deps: Dependencies) {
     }
   }
   const ctx = {store, calendar, now, log};
+  const interaction = interactionState(store);
 
   async function offer(goal: Goal, deadline: string, reason = ''): Promise<string | PlanningReply> {
     if (instant(deadline) <= now()) return expiredReply;
@@ -64,9 +66,12 @@ export function createPlanningSession(deps: Dependencies) {
       log({operation: 'stop', outcome: 'no-slot', deadline, limits: preferences});
       return reason + '近期可用时段不足或任务时长超出限制。请调整任务、期限或作息后再提案。未写入日历。';
     }
+    // Leave the key out when the channel has no context token, so the reply equals the stored plan.
+    const contextToken = calendar.contextToken?.();
     const plan: Plan = {
       version, id: randomUUID().replaceAll('-', '').slice(0, 12), status: 'offered',
       deadline, goal, base, preferences, slots,
+      ...(contextToken && {contextToken}),
     };
     store.savePlan(plan);
     log({operation: 'offer', version, deadline, limits: preferences, slots: outcomes(plan),
@@ -113,7 +118,21 @@ export function createPlanningSession(deps: Dependencies) {
       }
       if (action.action === 'confirm') {
         log({operation: 'confirm', version: current.version});
-        const result = await writeApproved(ctx, current);
+        const context=calendar.contextToken?.();
+        if (current.contextToken?.tasks !== context?.tasks) {
+          current.status = 'invalid';
+          store.savePlan(current);
+          log({operation: 'stale', version: current.version});
+          return '任务进度或偏好已变更，此确认已失效。请根据最新情况重新规划。';
+        }
+        // A style change requires a fresh decision, even if the time slots still fit.
+        const styleChanged=current.contextToken?.soft !== context?.soft;
+        if (styleChanged) {
+          current.status='invalid';
+          store.savePlan(current);
+          log({operation:'stale', version:current.version});
+        }
+        const result = styleChanged ? 'conflict' : await writeApproved(ctx, current);
         if (result === 'conflict' || result === 'expired') {
           const updated = store.getHardPreferences();
           const constraints = {...current.goal.constraints};
@@ -123,6 +142,7 @@ export function createPlanningSession(deps: Dependencies) {
           const goal = {...current.goal, constraints};
           return offer(goal, current.deadline, result === 'expired'
             ? '原定开始时间已过，原提案失效，请确认新的时段。'
+            : styleChanged ? '偏好已变化，原提案已失效。请核对沿用的任务和新时段，再确认或提出修改。'
             : '原提案已因时间、日历或作息变化失效，请重新确认。');
         }
         return report(current);
@@ -131,21 +151,20 @@ export function createPlanningSession(deps: Dependencies) {
     if (!action && /^(好|好的|可以|同意|确认|确定|是|OK|行)[!！。]?$/i.test(text)) {
       return '请使用原提案按钮或回复「确认 提案编号」。未写入日历。';
     }
-    const draft: {messages?: {user: string; question: string; at?: number}[]; previous?: Goal; deadline?: string} =
-      JSON.parse(store.getMeta('planning_clarification') || '{}');
-    const previous = current?.status === 'offered' ? current.goal : draft.previous;
-    const priorDeadline = current?.status === 'offered' ? current.deadline : draft.deadline;
+    const draft = interaction.read().goal;
+    const previous = current?.status === 'offered' ? current.goal : draft?.previous;
+    const priorDeadline = current?.status === 'offered' ? current.deadline : draft?.deadline;
     if (current?.status === 'offered') {
       current.status = 'invalid';
       store.savePlan(current);
     }
     if (action || /^(拒绝|不用了|取消|不确认|不同意|算了)[!！。]?$/.test(text)) {
-      store.setMeta('planning_clarification', '');
+      interaction.update(state => { state.goal = null; });
       log({operation: 'reject', version: current?.version});
       return '已取消待确认安排，日历未变。';
     }
     if (!text || text.length > 2000) return '请用简短文字说明目标、截止时间和作息。';
-    const clarification = draft.messages ?? [];
+    const clarification = draft?.messages ?? [];
     const turn = {user: text, at: now()};
     const started = performance.now();
     const base = store.getHardPreferences();
@@ -154,9 +173,9 @@ export function createPlanningSession(deps: Dependencies) {
       defaults: base, soft: store.getSoftStyleMemory().notes,
     }, usage => log({operation: 'model', usage, elapsedMs: performance.now() - started}));
     function clarify(question: string) {
-      store.setMeta('planning_clarification', JSON.stringify({
-        messages: [...clarification, {...turn, question}].slice(-3), previous, deadline: priorDeadline,
-      }));
+      interaction.update(state => {
+        state.goal = {messages: [...clarification, {...turn, question}].slice(-3), previous, deadline: priorDeadline};
+      });
       log({operation: 'clarify'});
       return '请补充信息。' + question;
     }
@@ -171,7 +190,7 @@ export function createPlanningSession(deps: Dependencies) {
       return clarify('请提供未来的有效截止日期和时刻。');
     }
     const reply = await offer(reviewed, deadline);
-    if (typeof reply !== 'string') store.setMeta('planning_clarification', '');
+    if (typeof reply !== 'string') interaction.update(state => { state.goal = null; });
     return reply;
   }
 

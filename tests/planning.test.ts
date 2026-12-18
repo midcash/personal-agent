@@ -2,7 +2,7 @@ import {test, expect} from 'vitest';
 import fc from 'fast-check';
 import {pbtParams} from './pbt-config.ts';
 import {DEFAULT_HARD_PREFERENCES as base} from '../src/core/schemas.ts';
-import {IntentSchema, needsClarification, resolveDeadline, schedule, stillFits, type Goal, type Plan} from '../src/core/planning.ts';
+import {IntentSchema, resolveDeadline, reviewGoal, schedule, stillFits, type Goal, type Plan} from '../src/core/planning.ts';
 
 const now = Date.parse('2026-12-31T08:00:00+08:00');
 const goal: Goal = {
@@ -14,6 +14,11 @@ const goal: Goal = {
   ],
 };
 const deadline = resolveDeadline(goal, now);
+/** The clarification reviewGoal asks for, if any. */
+const needsClarification = (candidate: Goal, source: string, prefs: typeof base) => {
+  const reviewed = reviewGoal(candidate, source, prefs);
+  return typeof reviewed === 'string' ? reviewed : undefined;
+};
 const empty = {busy: [], study: []};
 
 test('PREF-01 fractional hours must agree with the exact number of minutes', () => {

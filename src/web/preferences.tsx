@@ -46,11 +46,26 @@ function TimeEditor({state,mutate,busy,close}:Tools & {close?:()=>void}) {
 export function ClockMenu(props:Tools) {
   const [expanded,show] = useState(false);
   const {now} = props.state;
+  if (!props.state.development) return <span className="push row clock" title="UTC+8">
+    <Clock size={14}/>{short(now)} {hm(now)}</span>;
   return <div className="push clock-menu">
     <button className="clock" aria-label="模拟时间" aria-expanded={expanded} onClick={()=>show(!expanded)}>
       <Clock size={14}/><span className="clock-label">模拟时间</span>{short(now)} {hm(now)}<ChevronDown size={13}/></button>
     {expanded && <><div className="dismiss" onClick={()=>show(false)}/><div className="flyout">
       <small>模拟时间 · UTC+8</small><TimeEditor {...props} close={()=>show(false)}/></div></>}
+  </div>;
+}
+
+function ReviewSettings({state,mutate,busy}:Tools) {
+  const [time,setTime] = useState(state.reviewTime ?? '22:00');
+  const enabled = !!state.reviewTime;
+  return <div className="setting-row"><Clock/><div><b>每日复盘提醒</b>
+    <small role="status">{enabled?'每天 '+state.reviewTime+' 在对话中提醒':'未开启'} · UTC+8</small></div>
+    <input type="time" aria-label="复盘提醒时间" value={time} onChange={e=>setTime(e.target.value)}/>
+    <button type="button" className="action outline" disabled={busy||!time||time===state.reviewTime}
+      onClick={()=>mutate('/review',{time},'PATCH')}>{enabled?'保存时间':'开启提醒'}</button>
+    {enabled && <button type="button" className="flat" disabled={busy}
+      onClick={()=>mutate('/review',{time:null},'PATCH')}>关闭提醒</button>}
   </div>;
 }
 
@@ -60,16 +75,18 @@ function ScheduleSettings({state,mutate,busy}:Tools) {
   const [saved,setSaved]=useState(false);
   const minutes=(s:string)=>Number(s.slice(0,2))*60+Number(s.slice(3));
   const diff=(minutes(quiet.end)-minutes(quiet.start)+1440)%1440;
-  return <form onChange={()=>setSaved(false)} onSubmit={async e=>{
+  return <><ReviewSettings state={state} mutate={mutate} busy={busy}/>
+  <form onChange={()=>setSaved(false)} onSubmit={async e=>{
     e.preventDefault();
     const form=new FormData(e.currentTarget);
     const result=await mutate('/preferences',{
       quietHours:quiet,dailyCapMinutes:Number(form.get('cap')),bufferMinutes:Number(form.get('gap')),
+      slotMaxMinutes:Number(form.get('slotMaxMinutes')),
       notes:String(form.get('notes')).split('\n').map(x=>x.trim()).filter(Boolean),
     },'PATCH');
     setSaved(!!result);
   }}>
-    <p>仅适用于「{state.title}」。确认提案时会重新核对硬性约束。</p>
+    <p>{state.development?'仅适用于「'+state.title+'」。':'个人日历的排期偏好。'}确认提案时会重新核对硬性约束。</p>
     <h2 className="section">时间约束</h2>
     <div className="setting-row"><Clock/><div><b>勿扰时段</b><small>{!diff?'起止时间不能相同':
       (quiet.end<quiet.start?'次日结束，':'')+'共 '+Math.floor(diff/60)+' 小时 '+diff%60+' 分钟'}</small></div>
@@ -79,13 +96,16 @@ function ScheduleSettings({state,mutate,busy}:Tools) {
           onChange={e=>setQuiet({...quiet,end:e.target.value})}/></div></div>
     <div className="setting-row"><SlidersHorizontal/><div><b>每日上限</b><small>每天最多安排的任务时长</small></div>
       <input type="number" required aria-label="每日上限" name="cap" min={30} max={480} defaultValue={prefs.dailyCapMinutes}/> 分钟</div>
+    <div className="setting-row"><Clock/><div><b>单次时长上限</b><small>包括延长的时间，最多 120 分钟</small></div>
+      <input type="number" required aria-label="单次时长上限" name="slotMaxMinutes" min={Math.max(20,prefs.slotMinMinutes)} max={120}
+        defaultValue={prefs.slotMaxMinutes}/> 分钟</div>
     <div className="setting-row"><Clock/><div><b>任务缓冲</b><small>相邻任务的最短间隔</small></div>
       <input type="number" required aria-label="任务缓冲" name="gap" min={0} max={60} defaultValue={prefs.bufferMinutes}/> 分钟</div>
     <h2 className="section">软偏好</h2>
     <textarea className="field" name="notes" aria-label="软偏好" placeholder="每行一条，例如先整理术语表" rows={4} defaultValue={state.soft.join('\n')}/>
     <div className="row setting-row"><button className="action primary" disabled={!diff||busy}>保存偏好</button>
       <small role="status">{saved?'已保存':'最多 20 条，每条 200 字'}</small></div>
-  </form>;
+  </form></>;
 }
 
 function DeveloperTools(props:Props) {
@@ -107,7 +127,7 @@ function DeveloperTools(props:Props) {
     <h2 className="section">异常注入</h2>
     <div className="row wrap">{[['conflict','插入冲突'],['repeat','同 ID 重投'],['duplicate','重复确认'],['old','旧提案测试']].map(([id,label])=>
       <button key={id} disabled={busy} className="outline" onClick={()=>inject(id)}>{label}</button>)}</div>
-    <div className="setting-row"><Wrench/><div><b>下一次日历创建</b><small>仅触发一次，诊断接口仍可读取实际模拟事件</small></div>
+    <div className="setting-row"><Wrench/><div><b>下一次 Agent 日历写入</b><small>仅触发一次，诊断接口仍可独立读取日历</small></div>
       <select aria-label="单次故障" disabled={busy} value={state.fault} onChange={e=>inject(e.target.value)}>
         <option value="none">正常</option><option value="reject">权限拒绝</option>
         <option value="lost">回执丢失</option><option value="lost-read">回执丢失且首次回读失败</option>
@@ -124,18 +144,23 @@ export function Preferences(props:Props) {
   const [days,setDays]=useState(localStorage.getItem('calendarDays')||'0');
   return <section id="settings">
     <nav><button className="back" onClick={back}><ArrowLeft/>返回</button><h2>设置</h2>
-      {Object.entries(pages).map(([label,Icon])=><button key={label} onClick={()=>choose(label)}
+      {Object.entries(pages).filter(([label])=>props.state.development||label!=='开发者工具').map(([label,Icon])=><button key={label} onClick={()=>choose(label)}
         className={tab===label?'active':''}><Icon/>{label}</button>)}</nav>
     <div className="scroll" key={tab}><article><h1>{tab}</h1>
       {tab==='排期偏好'?<ScheduleSettings {...props}/>:tab==='开发者工具'?<DeveloperTools {...props}/>:
-        tab==='模型与数据'?<>
+        tab==='模型与数据'?!props.state.development?<><div className="setting-row">
+          <Database/><div><b>DeepSeek {props.state.model==='pro'?'Pro':'Flash'}</b>
+          <small>可在输入框切换模型。发送消息可能产生费用。</small></div></div>
+          <div className="setting-row"><Database/><div><b>本地个人空间</b>
+          <small>会话、偏好、任务和日程保存在本机。重启服务后自动恢复。</small></div></div>
+        </>:<>
           <div className="setting-row"><Database/><div><b>新会话默认模型</b>
-            <small>{real?'选择 DeepSeek 后发送消息会产生真实调用，刷新恢复 Mock。':'未配置 DeepSeek，当前仅支持 Mock。'}</small></div>
+            <small>{real?'选择 DeepSeek 后发送规划请求会产生真实调用。':'未配置 DeepSeek，当前仅支持 Mock。'}</small></div>
             <select value={defaultModel} aria-label="新会话默认模型" onChange={e=>setDefault(e.target.value as ModelMode)}>
               <option value="mock">Mock</option><option value="flash" disabled={!real}>DeepSeek Flash</option>
               <option value="pro" disabled={!real}>DeepSeek Pro</option></select></div>
           <div className="setting-row"><Database/><div><b>测试数据</b>
-            <small>会话使用独立临时目录和内存日历。页面刷新保留，服务结束后不恢复。</small></div>
+            <small>测试会话独立存储。重置只影响当前会话，个人数据不受影响。</small></div>
             <button className="action outline warn" disabled={props.busy} onClick={props.reset}>重置当前环境</button></div>
         </>:<><p>仅在当前浏览器中生效</p>
       <h2 className="section">配色方案</h2><div className="choices">
@@ -150,13 +175,13 @@ export function Preferences(props:Props) {
           setFont(n);localStorage.setItem('font',n);document.documentElement.style.setProperty('--body-size',n+'px');
         }}>{['标准','大','特大'][i]}</button>)}</div></div>
       <h2 className="section">工作台</h2>
-      <div className="setting-row desktop"><PanelLeft/><div><b>会话侧栏</b><small>收起后保留新建与设置入口</small></div>
+      {props.state.development && <div className="setting-row desktop"><PanelLeft/><div><b>会话侧栏</b><small>收起后保留新建与设置入口</small></div>
         <div className="seg"><button className={!props.collapsed?'active':''} onClick={()=>props.collapse(false)}>展开</button>
-          <button className={props.collapsed?'active':''} onClick={()=>props.collapse(true)}>收起</button></div></div>
+          <button className={props.collapsed?'active':''} onClick={()=>props.collapse(true)}>收起</button></div></div>}
       <div className="setting-row"><CalendarDays/><div><b>日历视图</b><small>自动模式根据右栏宽度调整</small></div>
         <div className="seg">{['0','3','7'].map((value,i)=><button key={value} className={days===value?'active':''}
           onClick={()=>{setDays(value);localStorage.setItem('calendarDays',value)}}>{['自动','三日','周'][i]}</button>)}</div></div>
-      <div className="setting-row desktop"><SlidersHorizontal/><div><b>界面大小</b><small>自适应会为较小的桌面窗口保留三栏空间。</small></div>
+      <div className="setting-row desktop"><SlidersHorizontal/><div><b>界面大小</b><small>自适应模式根据窗口大小缩放工作区。</small></div>
         <div className="seg"><button className={props.fit?'active':''} onClick={()=>props.setFit(true)}>自适应</button>
         <button className={!props.fit?'active':''} onClick={()=>props.setFit(false)}>原始大小</button></div></div></>}
     </article></div>

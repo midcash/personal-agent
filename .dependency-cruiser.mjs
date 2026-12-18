@@ -4,6 +4,7 @@ const L1 = '^src/adapters/';
 const L2 = '^src/control-plane/';
 const L3 = '^src/runtime/';
 const FEISHU_ADAPTER = '^src/adapters/feishu\\.ts$';
+const CALENDAR_ADAPTERS = '^src/adapters/(?:console|local)-calendar\\.ts$';
 // Resolved from node_modules, or the bare name if the package cannot be resolved.
 const FEISHU_SDK = '(^|/)node_modules/@larksuiteoapi/|^@larksuiteoapi/';
 
@@ -36,6 +37,15 @@ export default {
       comment: 'L2 (src/control-plane) must not import L3 (src/runtime) modules.',
       from: {path: L2},
       to: {path: L3},
+    },
+    {
+      name: 'control-plane-no-calendar-adapter',
+      severity: 'error',
+      comment:
+        'The control plane reaches the local calendar only through the ports in src/core. The runtime wires the ' +
+        'Console calendar, so the replanning agent cannot reach owner edits, deletion or locks.',
+      from: {path: L2},
+      to: {path: CALENDAR_ADAPTERS},
     },
     {
       name: 'feishu-adapter-only-from-feishu-entry',

@@ -1,22 +1,21 @@
-import {useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent, type RefObject} from 'react';
-import {ChevronLeft, ChevronRight, Plus, X} from 'lucide-react';
-import type {SessionState} from '../core/console-contracts.ts';
-import {request, dateOf, hm, short, weekday, type Mutate} from './api.ts';
+import {useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent, type RefObject} from 'react';
+import {ChevronLeft, ChevronRight, Lock, Plus, Trash2, X} from 'lucide-react';
+import type {LocalEvent, SessionState} from '../core/console-contracts.ts';
+import {request, dateOf, hm, short, weekday, previewId, type Mutate} from './api.ts';
+import {EventEditor, Trash, editDraft, type Draft} from './editors.tsx';
 
-const labels = {blue:'已写入',green:'待确认',grey:'已有日程',red:'冲突',yellow:'未决'};
+const labels = {blue:'Agent 安排',green:'待确认',grey:'手动添加',red:'冲突',yellow:'未决',suggestion:'待调整'};
 type Color = keyof typeof labels;
-type Block = {id: string; title: string; start: string; end: string; color: Color};
-export type Focus = {start: string; title?: string};
+type Block = {id:string; title:string; start:string; end:string; color:Color; event?:LocalEvent};
+export type Focus = {start: string; title?: string; preview?: string};
 export type PaneProps = {state: SessionState; mutate: Mutate; busy: boolean; focus: Focus | null};
 const minutes = (iso: string) => Number(iso.slice(11,13))*60 + Number(iso.slice(14,16));
 
 function blocks(state: SessionState): Block[] {
   const pending = state.plans.flatMap(p => p.slots.filter(t => t.status === 'pending'));
-  const items: Block[] = [
-    ...state.calendar.primary.map(e => ({...e, color: 'grey' as const})),
-    ...state.calendar.study.map(e => ({...e, color: pending.some(t => t.start === e.start && t.title === e.title)
-      ? 'yellow' as const : 'blue' as const})),
-  ];
+  const items: Block[] = state.calendar.events.map(event=>({
+    ...event,event,color:event.source==='user'?'grey':pending.some(t=>t.start===event.start && t.title===event.title)?'yellow':'blue',
+  }));
   for (const plan of state.plans) {
     plan.slots.forEach((t,i) => {
       if (plan.status === 'offered' || (t.status === 'pending' && !items.some(e =>
@@ -24,6 +23,13 @@ function blocks(state: SessionState): Block[] {
         items.push({...t, id: plan.id+i, color: t.status === 'pending' ? 'yellow' : t.conflict ? 'red' : 'green'});
       }
     });
+  }
+  // Preview a suggested move alongside the original. Only real events can be edited or dragged.
+  for (const change of state.adjustments) {
+    if (change.status!=='offered') continue;
+    change.items.forEach((t,i)=>items.push({
+      start:t.start,end:t.end,title:t.title,id:previewId(change.id,i),color:'suggestion',
+    }));
   }
   return items;
 }
@@ -48,35 +54,45 @@ function layout(items: Block[]) {
   });
 }
 
-function Meeting({initial, busy, mutate, close}: Pick<PaneProps,'mutate'|'busy'> & {
-  initial: {date:string; start:string; end:string}; close: (date?: string) => void;
-}) {
-  const ref = useRef<HTMLDialogElement>(null);
-  const [error,setError] = useState('');
-  useEffect(() => {ref.current?.showModal()},[]);
-  async function submit(ev: FormEvent<HTMLFormElement>) {
-    ev.preventDefault();
-    const fields = new FormData(ev.currentTarget);
-    const date = String(fields.get('day'));
-    const stamp = (field: string) => date+'T'+fields.get(field)+':00+08:00';
-    if (stamp('start') >= stamp('end')) return setError('结束时间必须晚于开始时间');
-    const result = await mutate('/calendar/events', {title: fields.get('title'),start: stamp('start'), end: stamp('end')});
-    if (result) close(date);
-    else setError('添加失败，请检查名称和时间');
+type Drag = {event:LocalEvent; x:number; y:number; resize:boolean};
+type Preview = {day:string; start:number; end:number};
+const minuteText = (m:number) => String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0');
+
+// The preview uses grid coordinates. The server resolves and validates the actual interval.
+function useDrag(mutate:Mutate,busy:boolean) {
+  const drag = useRef<Drag|null>(null);
+  const moved = useRef(false);
+  const [preview,show] = useState<Preview|null>(null);
+  function begin(e:PointerEvent<HTMLButtonElement>,event?:LocalEvent) {
+    moved.current=false;
+    if (!event || busy || e.button!==0 || !e.isPrimary) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    drag.current={event,x:e.clientX,y:e.clientY,resize:(e.target as HTMLElement).classList.contains('resize-handle')};
   }
-  return <dialog ref={ref} onCancel={() => close()}>
-    <form onSubmit={submit}><header className="row between"><h2>添加模拟日程</h2>
-      <button type="button" className="icon" aria-label="关闭" onClick={()=>close()}><X/></button></header>
-      <label>日程名称<input className="field" name="title" required maxLength={80} defaultValue="临时会议"/></label>
-      <label>日期<input type="date" name="day" required defaultValue={initial.date}/></label>
-      <div className="row wrap"><label>开始<input type="time" required name="start" defaultValue={initial.start}/></label>
-        <label>结束<input type="time" required name="end" defaultValue={initial.end}/></label></div>
-      <p className="note">加入模拟主日历，作为固定安排。确认提案时会重新检查冲突。</p>
-      <p role="alert" className="warn">{error}</p>
-      <footer><button type="button" className="action outline" onClick={()=>close()}>取消</button>
-        <button disabled={busy} className="action primary">添加日程</button></footer>
-    </form>
-  </dialog>;
+  function move(e:PointerEvent<HTMLButtonElement>) {
+    if (!drag.current || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
+    const {event,x,y,resize}=drag.current;
+    if (!moved.current && Math.hypot(e.clientX-x,e.clientY-y)<5) return;
+    moved.current=true;
+    const column = e.currentTarget.parentElement!;
+    const track = resize ? column : document.elementsFromPoint(e.clientX,e.clientY).find(t=>t.hasAttribute('data-day'));
+    const day = track?.getAttribute('data-day');
+    if (!day) return show(null);
+    const delta = Math.round((e.clientY-y)*1440/column.getBoundingClientRect().height/5)*5;
+    const start = minutes(event.start), end = minutes(event.end);
+    const next = resize ? {day,start,end:end+delta} : {day,start:start+delta,end:end+delta};
+    show(next.start>=0 && next.end>next.start && next.end<1440 ? next : null);
+  }
+  function cancel() {drag.current=null;show(null)}
+  function end(e:PointerEvent<HTMLButtonElement>) {
+    if (!drag.current || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
+    const {event,resize}=drag.current;
+    cancel();
+    if (!preview || (preview.day===dateOf(event.start) && preview.start===minutes(event.start) && preview.end===minutes(event.end))) return;
+    const patch=resize ? {endMinute:preview.end} : {day:preview.day,startMinute:preview.start};
+    void mutate('/calendar/move',{id:event.id,version:event.version,requestId:crypto.randomUUID(),...patch});
+  }
+  return {begin,move,end,cancel,moved,preview};
 }
 
 // The server computes the visible dates. Only the newest request may update the view.
@@ -94,7 +110,10 @@ export function Calendar({state,mutate,busy,focus}: PaneProps) {
   const [week,setWeek] = useState<string[]>([]);
   const [view,setView] = useState(()=>[3,7].find(v=>String(v)===localStorage.getItem('calendarDays')) ?? 0);
   const [selected,select] = useState('');
-  const [meeting,setMeeting] = useState<{date:string;start:string;end:string}>();
+  const [meeting,setMeeting] = useState<Draft>();
+  const [trash,setTrash] = useState(false);
+  const [saved,setSaved] = useState<Focus|null>(null);
+  const drag=useDrag(mutate,busy);
   const [error,setError] = useState('');
   const hours = useRef<HTMLDivElement>(null);
   const [unit,setUnit] = useState(60);
@@ -124,8 +143,9 @@ export function Calendar({state,mutate,busy,focus}: PaneProps) {
   if (target !== focus) {
     setTarget(focus);
     if (focus) {
+      setSaved(null);
       setAnchor(dateOf(focus.start));
-      select(items.find(t=>t.start===focus.start && t.title===focus.title)?.id ?? '');
+      select(focus.preview ?? items.find(t=>t.start===focus.start && t.title===focus.title)?.id ?? '');
     }
   }
   useEffect(()=>{
@@ -133,9 +153,10 @@ export function Calendar({state,mutate,busy,focus}: PaneProps) {
   },[anchor,count]);
   useEffect(()=>{
     if (!hours.current) return;
-    const pos = focus && week.includes(dateOf(focus.start)) ? minutes(focus.start)/60-1.5 : 7.72;
+    const target=saved ?? focus;
+    const pos = target && week.includes(dateOf(target.start)) ? minutes(target.start)/60-1.5 : 7.72;
     hours.current.scrollTop = Math.max(0,pos*unit);
-  },[unit,week,focus]);
+  },[unit,week,focus,saved]);
   function move(offset: number) {
     select('');
     fetchDays(ticket,anchor,count,offset,days=>{setAnchor(days[0]);setWeek(days);setError('')},
@@ -143,11 +164,16 @@ export function Calendar({state,mutate,busy,focus}: PaneProps) {
   }
   function add() {
     const example = items.find(e=>e.id===selected && e.color==='green') ??
-      items.find(e=>e.color==='green' && week.includes(dateOf(e.start)));
+      (state.development && items.find(e=>e.color==='green' && week.includes(dateOf(e.start))));
     setMeeting(example?{date:dateOf(example.start),start:hm(example.start),end:hm(example.end)}
       :{date:anchor,start:'10:00',end:'11:00'});
   }
-  return <section className="column" id="calendar" aria-label="模拟日历"
+  function close(start?:string) {
+    setTrash(false);setMeeting(undefined);select('');
+    if (start) {setAnchor(dateOf(start));setSaved({start})}
+  }
+  const name=state.development?'测试日历':'本地日历';
+  return <section className="column" id="calendar" aria-label={name}
     style={{'--days':count,'--hour':unit+'px','--count':24} as CSSProperties}>
     <div className="row toolbar">
       <h2>{anchor.slice(0,4)} 年 {Number(anchor.slice(5,7))} 月</h2>
@@ -155,31 +181,45 @@ export function Calendar({state,mutate,busy,focus}: PaneProps) {
       <button className="icon" aria-label="下一页" onClick={()=>move(count)}><ChevronRight/></button>
       <button className="outline" onClick={()=>{setAnchor(today); select('')}}>今天</button>
       <div className="push seg">{[3,7].map(v=><button key={v} className={count===v?'active':''} onClick={()=>setView(v)}>{v===3?'三日':'周'}</button>)}</div>
-      <button onClick={add} disabled={busy} className="primary" aria-label="添加模拟日程"><Plus/>日程</button>
+      <button onClick={add} disabled={busy} className="primary" aria-label="添加日程"><Plus/>日程</button>
     </div>
     {error && <p role="alert">{error}</p>}
     <div className="days"><span className="zone">UTC+8</span>{week.map(d=>
       <div className={'day '+(today===d?'now':'')} key={d}>{weekday(d)}<b>{Number(d.slice(8))}</b></div>)}</div>
     <div id="hours" ref={hours}><div className="sheet">
       <div className="axis">{Array.from({length:23},(_,i)=><span key={i} style={{top:unit*(i+1)}}>{String(i+1).padStart(2,'0')}:00</span>)}</div>
-      {week.map(d=><div key={d} className={'track '+(today===d?'today':['周六','周日'].includes(weekday(d))?'weekend':'')}>
+      {week.map(d=><div key={d} data-day={d} className={'track '+(today===d?'today':['周六','周日'].includes(weekday(d))?'weekend':'')}>
         {layout(items.filter(e=>dateOf(e.start)===d)).map(({e,column,width})=>{
           const height = (minutes(e.end)-minutes(e.start))*unit/60-4;
-          const info = [e.title,short(d),hm(e.start)+' – '+hm(e.end),labels[e.color]].join(' · ');
-          return <button key={e.id} onClick={()=>select(e.id)} title={info} aria-label={info}
-            className={'event '+e.color+(selected===e.id?' selected':'')} style={{top:minutes(e.start)*unit/60+2,
+          const info = [e.title,short(d),hm(e.start)+' – '+hm(e.end),labels[e.color],
+            e.event?.locked?'锁定':'',e.event?.parallel?'允许并行':''].filter(Boolean).join(' · ');
+          const color = e.event && width<100 && e.color!=='yellow' ? 'lane-'+column%4 : e.color;
+          return <button key={e.id} onClick={ev=>{
+            if (ev.detail && drag.moved.current) return;
+            if (e.event) setMeeting(editDraft(e.event));
+            else select(e.id);
+          }} title={info} aria-label={info} data-event-id={e.event?.id}
+            onPointerDown={ev=>drag.begin(ev,e.event)} onPointerMove={drag.move}
+            onPointerCancel={drag.cancel} onPointerUp={drag.end} onLostPointerCapture={drag.cancel}
+            className={'event '+color+(selected===e.id?' selected':'')} style={{top:minutes(e.start)*unit/60+2,
               height:Math.max(16,height),width:'calc('+width+'% - 4px)',left:'calc('+column*width+'% + 2px)'}}>
-            <b>{e.title}</b>{height>=35 && <time>{hm(e.start)}</time>}
+            <b>{e.event?.locked && <Lock size={10}/>}{e.title}</b>{height>=35 && <time>{hm(e.start)}</time>}
+            {e.event && <span className="resize-handle" title="拖动调整结束时间"/>}
           </button>;
         })}
+        {drag.preview?.day===d && <div className="drag-preview" style={{top:drag.preview.start*unit/60,height:(drag.preview.end-drag.preview.start)*unit/60}}>
+          {minuteText(drag.preview.start)}–{minuteText(drag.preview.end)}</div>}
         {today===d && <div className="now-line" style={{top:minutes(state.now)*unit/60}}/>}
       </div>)}
     </div></div>
     <footer className="row cal-foot wrap">{active?<><strong className="cut">{active.title}</strong>
       {short(active.start)} {hm(active.start)} – {hm(active.end)} · {labels[active.color]}
       <button className="icon push" aria-label="关闭详情" onClick={()=>select('')}><X/></button></>:
-      <>{(Object.keys(labels) as Color[]).filter(c=>!['yellow','red'].includes(c)||items.some(e=>e.color===c))
-        .map(c=><span key={c} className={'row legend '+c}>{labels[c]}</span>)}<span className="push">模拟日历</span></>}</footer>
-    {meeting && <Meeting initial={meeting} mutate={mutate} busy={busy} close={d=>{setMeeting(undefined);if (d) {setAnchor(d);select('')}}}/>}
+      <>{(Object.keys(labels) as Color[]).filter(c=>!['yellow','red','suggestion'].includes(c)||items.some(e=>e.color===c))
+        .map(c=><span key={c} className={'row legend '+c}>{labels[c]}</span>)}</>}
+      {state.calendar.deleted.length>0?<button className="flat push" onClick={()=>setTrash(true)}><Trash2/>已删除 ({state.calendar.deleted.length})</button>:
+        <span className="push">{name}</span>}</footer>
+    {meeting && <EventEditor state={state} initial={meeting} mutate={mutate} busy={busy} close={close}/>}
+    {trash && <Trash state={state} mutate={mutate} busy={busy} close={close}/>}
   </section>;
 }

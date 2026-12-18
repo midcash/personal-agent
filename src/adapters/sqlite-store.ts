@@ -11,6 +11,18 @@ import {
 
 const EVENT_DEDUP_WINDOW = 2000;
 
+/** Console databases live in the same isolated mode directory as their host. */
+export function openConsoleDatabase(path: string): DatabaseSync {
+  const db = new DatabaseSync(path);
+  try {
+    db.exec('PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON');
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
 export interface ControlPlaneStoreOptions {
   readonly now?: () => number;
   /** Distinct accepted events, in first-seen order. */
@@ -50,6 +62,9 @@ CREATE TABLE IF NOT EXISTS user_preferences (
 `;
 
 export interface ControlPlaneStore {
+  /** Synchronous changes to control state and its pending delivery must commit together. */
+  atomic<T>(operation: () => T): T;
+  clearMeta(key: string): void;
   latestPlan(): Plan | undefined;
   listPlans(): Plan[];
   savePlan(plan: Plan): void;
@@ -183,6 +198,8 @@ export function openControlPlaneStore(
       return db.prepare('SELECT entry_json FROM planning_replay ORDER BY seq LIMIT ? OFFSET ?').all(count, offset)
         .map(row => JSON.parse(String(row.entry_json)) as Replay);
     },
+    atomic: runTx,
+    clearMeta(key) { db.prepare('DELETE FROM schema_meta WHERE key=?').run(key); },
     getMeta,
     setMeta,
     recordInboundEventOnce,

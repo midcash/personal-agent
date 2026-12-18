@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {loadEnv} from '../src/core/env.ts';
-import {MemoryCalendar} from '../src/adapters/memory-calendar.ts';
+import {MemoryCalendar} from '../tests/memory-calendar.ts';
 import {createPlanningSession} from '../src/control-plane/planning-session.ts';
 import type {PlanningReply} from '../src/core/planning-channel.ts';
 import {startChronoMindHost} from '../src/runtime/host.ts';

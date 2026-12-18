@@ -7,6 +7,7 @@ import {randomUUID} from 'node:crypto';
 import {onTestFinished, test, expect, vi} from 'vitest';
 import {fauxAssistantMessage} from '@earendil-works/pi-ai/providers/faux';
 import {startChronoMindHost} from '../src/runtime/host.ts';
+import {interactionState} from '../src/control-plane/interaction.ts';
 import {createPlanningSession} from '../src/control-plane/planning-session.ts';
 import {DEFAULT_HARD_PREFERENCES, type CalendarEvent} from '../src/core/schemas.ts';
 import type {PlanningInput, PlanningReply} from '../src/core/planning-channel.ts';
@@ -97,7 +98,7 @@ test('GOAL-01 PREF-01 CAL-01 REC-01 two real Harness turns, zero writes before t
   await f.send(inbound);
   const plan = f.latest();
   expect(f.replies).toHaveLength(2);
-  expect(f.replies.at(-1)).toEqual({kind: 'proposal', plan, reason: ''});
+  expect(f.replies.at(-1)).toStrictEqual({kind: 'proposal', plan, reason: ''});
   expect(plan.slots.map(s => s.output)).toEqual(['接口术语表', '可运行脚本']);
   expect(f.host.counts).toEqual({model: 2});
   expect(f.host.telemetry.getFinishedSpans()).toHaveLength(2);
@@ -117,15 +118,16 @@ test('GOAL-01 PREF-01 CAL-01 REC-01 two real Harness turns, zero writes before t
 test('GOAL-01 keep the clarification draft until a proposal is available', async () => {
   const f = await fixture([{kind: 'ask', question: '几点截止？'}]);
   await f.send(text('明天准备演示'));
-  const draft = f.host.store.getMeta('planning_clarification');
-  expect(draft).toContain('明天准备演示');
+  const goal = () => interactionState(f.host.store).read().goal;
+  const draft = goal();
+  expect(draft?.messages.map(m => m.user)).toEqual(['明天准备演示']);
   vi.spyOn(f.calendar, 'listPrimaryBusy').mockRejectedValueOnce(new Error('unavailable'));
   await f.send(text('18:00 截止'));
   expect(f.latest()).toBeUndefined();
-  expect(f.host.store.getMeta('planning_clarification')).toBe(draft);
+  expect(goal()).toEqual(draft);
   await f.send(text('18:00 截止'));
   expect(f.latest().status).toBe('offered');
-  expect(f.host.store.getMeta('planning_clarification')).toBe('');
+  expect(goal()).toBeNull();
   expect(f.writes).toHaveLength(0);
 });
 

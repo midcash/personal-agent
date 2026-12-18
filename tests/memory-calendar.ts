@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto';
-import {DEFAULT_TIME_ZONE, range} from '../core/calendar-time.ts';
-import type {CalendarTimeWindow, CreateStudyEventInput, PlanningCalendar} from '../core/ports.ts';
-import {CalendarEventSchema, type CalendarEvent} from '../core/schemas.ts';
+import {DEFAULT_TIME_ZONE, range} from '../src/core/calendar-time.ts';
+import type {CalendarTimeWindow, CreateStudyEventInput, PlanningCalendar} from '../src/core/ports.ts';
+import {CalendarEventSchema, type CalendarEvent} from '../src/core/schemas.ts';
 
 function listEventsInWindow(events: Iterable<CalendarEvent>, window: CalendarTimeWindow): CalendarEvent[] {
   const [winStart, winEnd] = range(window.startIso, window.endIso);
@@ -14,8 +14,8 @@ function listEventsInWindow(events: Iterable<CalendarEvent>, window: CalendarTim
 }
 
 /**
- * In-memory calendar for the Console and offline checks. Only fixtures can seed the primary calendar,
- * which the agent reads only. Every mutation targets studyCalendarId and honors idempotencyKey.
+ * In-memory calendar for port tests and the opt-in planning check. The Console uses the local calendar.
+ * Only fixtures can seed the primary calendar, which the agent reads only. Every mutation targets studyCalendarId and honors idempotencyKey.
  */
 export class MemoryCalendar implements PlanningCalendar {
   readonly primaryCalendarId: string;

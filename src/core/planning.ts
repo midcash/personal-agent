@@ -40,6 +40,7 @@ export type Plan = {
   deadline: string;
   preferences: HardPreferences;
   base: HardPreferences;
+  contextToken?: {tasks:string;soft:string};
   slots: Slot[];
   status: 'offered' | 'invalid' | 'writing' | 'unresolved' | 'partial' | 'failed' | 'closed' | 'done';
 };
@@ -77,11 +78,6 @@ export function reviewGoal(goal: Goal, source: string, base: HardPreferences, pr
       (goal.time !== previous?.time && !deadlineClocks(source).has(goal.time))) return '请明确截止日期和时刻，例如明天 18:00。';
   const checked = reviewPreferences(source, base, previous?.constraints ?? {}, goal.constraints);
   return typeof checked === 'string' ? checked : {...goal, constraints: checked};
-}
-
-export function needsClarification(goal: Goal, source: string, base: HardPreferences, previous?: Goal) {
-  const reviewed = reviewGoal(goal, source, base, previous);
-  return typeof reviewed === 'string' ? reviewed : undefined;
 }
 
 export function resolveDeadline(goal: Goal, now: number, reference = now): string {
@@ -135,7 +131,7 @@ function inWindow(at: number, window: {start: string; end: string}) {
 }
 
 // Use the same predicates for generating a slot and revalidating its exact approved times.
-function availability(now: number, deadline: string, prefs: HardPreferences, snapshot: CalendarSnapshot) {
+export function availability(now: number, deadline: string, prefs: HardPreferences, snapshot: CalendarSnapshot) {
   const busy = [...snapshot.busy, ...snapshot.study].map(e => range(e.start, e.end));
   const planned = snapshot.study.map(e => range(e.start, e.end));
   const buffer = prefs.bufferMinutes * minute;
@@ -145,7 +141,8 @@ function availability(now: number, deadline: string, prefs: HardPreferences, sna
   return (task: Goal['tasks'][number], start: number) => {
     const {minutes, effort} = task;
     const end = start + minutes * minute;
-    if (start < now || end > limit || minutes < prefs.slotMinMinutes || minutes > prefs.slotMaxMinutes) return false;
+    // Windows and quiet hours are checked per whole minute, so a slot must start on one.
+    if (start % minute || start < now || end > limit || minutes < prefs.slotMinMinutes || minutes > prefs.slotMaxMinutes) return false;
     const day = midnight(dateAt(start));
     const offset = (start - day) / minute;
     if (offset + minutes > 1440) return false;

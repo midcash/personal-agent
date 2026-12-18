@@ -30,6 +30,8 @@ function match(slot: Slot, events: CalendarEvent[], calendar: string) {
   if (candidates.length !== 1) return;
   const event = candidates[0];
   if (slot.eventId && slot.eventId !== event.id) return;
+  // Local study events always carry a task link. External calendars only expose the marker.
+  if (calendar === 'local' && (!('taskId' in event) || event.taskId !== slot.key)) return;
   if (event.title === slot.title && instant(event.start) === instant(slot.start) && instant(event.end) === instant(slot.end)) {
     return event.id;
   }
@@ -113,6 +115,7 @@ export async function writeApproved(ctx: WriteContext, plan: Plan) {
         const result = await ctx.calendar.createStudyEvent({
           title: slot.title, start: slot.start, end: slot.end, timeZone: plan.preferences.timeZone,
           description: marker(slot), idempotencyKey: slot.key,
+          task: {id: slot.key, title: slot.title, goal: plan.goal.goal},
         });
         if ('rejected' in result) slot.status = 'rejected';
         else slot.eventId = result.id;

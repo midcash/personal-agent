@@ -18,6 +18,7 @@
     "check": "node scripts/check.ts && npm run build:console",
     "check:real": "node scripts/check-real.ts",
     "check:planning-real": "node scripts/check-planning-real.ts",
+    "check:intent-real": "node scripts/check-intent-real.ts",
     "start": "node src/runtime/server.ts",
     "start:deepseek": "node src/runtime/server.ts --mode deepseek",
     "start:feishu": "node src/runtime/feishu-server.ts"

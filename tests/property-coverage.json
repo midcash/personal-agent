@@ -1,5 +1,13 @@
 {
   "modules": {
+    "src/core/adjustment-rules.ts": {
+      "property": ["compatibleParallel", "fitsAdjustment"]
+    },
+    "src/core/calendar-port.ts": {
+      "exempt": {
+        "CalendarError": "错误类型声明，没有独立规则。"
+      }
+    },
     "src/core/calendar-time.ts": {
       "property": ["nowInDefaultZone", "instant", "range", "zonedClock", "addDays", "resolveWhen"],
       "exempt": {
@@ -26,18 +34,19 @@
       }
     },
     "src/core/planning.ts": {
-      "property": ["needsClarification", "planPreferences"],
+      "property": [
+        "planPreferences", "availability", "resolveDeadline", "revisedDeadline",
+        "planWindow", "schedule", "stillFits"
+      ],
       "exempt": {
         "IntentSchema": "模型输出结构声明。数值约束复用已属性测试的 PlanConstraints。"
       },
       "deferred": {
-        "reviewGoal": "依赖中文日期与偏好正则。按拍板 2 与 PR B 的受限模型抽取一起处理。",
-        "resolveDeadline": "确定性截止时间计算，纳入 PR B 确定性底座属性测试审计。",
-        "revisedDeadline": "确定性截止时间修订，纳入 PR B 确定性底座属性测试审计。",
-        "planWindow": "确定性排期窗口，纳入 PR B 确定性底座属性测试审计。",
-        "schedule": "确定性排期，纳入 PR B 确定性底座属性测试审计。",
-        "stillFits": "确定性写前复核，纳入 PR B 确定性底座属性测试审计。"
+        "reviewGoal": "依赖中文日期与偏好正则。按拍板 2 本轮不改；planning.test.ts 的属性测试已覆盖其中小时与分钟换算的数值规则。"
       }
+    },
+    "src/core/replanning.ts": {
+      "property": ["shiftDay", "parallel", "handleOverlap", "continueTomorrow"]
     },
     "src/core/schemas.ts": {
       "property": ["TimeWindowSchema", "HardPreferencesSchema"],
@@ -46,6 +55,9 @@
         "SoftStyleMemorySchema": "结构声明，没有数值或时间窗口规则。",
         "CalendarEventSchema": "结构声明。起止时间规则委托给已属性测试的 range。"
       }
+    },
+    "src/core/turn-intent.ts": {
+      "property": ["TurnIntentSchema", "checkProgress"]
     }
   }
 }

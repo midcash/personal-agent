@@ -1,9 +1,10 @@
 import {fauxAssistantMessage, type FauxResponseFactory} from '@earendil-works/pi-ai/providers/faux';
 import {deadlineClocks, PlanConstraints} from '../core/planning-preferences.ts';
 import type {Goal} from '../core/planning.ts';
+import type {TurnInput} from '../core/turn-intent.ts';
 
 // Deliberately scripted task lists. Only the model response is simulated.
-export const planningFixture: FauxResponseFactory = request => {
+const planningFixture: FauxResponseFactory = request => {
   const message = request.messages.findLast(m => m.role === 'user');
   const input = JSON.parse(String(message?.content)) as {
     text: string; clarification: {user: string}[]; previous?: Goal; soft: string[];
@@ -38,3 +39,16 @@ export const planningFixture: FauxResponseFactory = request => {
     tasks: tasks.map(([title, output]) => ({title, output, minutes: 45, effort: 'deep'})),
   });
 };
+
+/**
+ * Offline replies, dispatched on the input's shape. A chat turn's reading is scripted by the caller and never
+ * derived from its text. Without a script, the message goes to planning.
+ */
+export function consoleModel(intents?: (input: TurnInput) => unknown): FauxResponseFactory {
+  return (request, ...rest) => {
+    const message = request.messages.findLast(m => m.role === 'user');
+    const input = JSON.parse(String(message?.content));
+    if (!('events' in input)) return planningFixture(request, ...rest);
+    return fauxAssistantMessage(JSON.stringify(intents?.(input as TurnInput) ?? {kind: 'goal'}));
+  };
+}

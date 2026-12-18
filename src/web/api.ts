@@ -10,7 +10,9 @@ export async function request<T>(path: string, payload?: object, method = payloa
   return data;
 }
 
-export type Mutate = (route: string, payload: object, method?: 'PATCH' | 'POST') => Promise<SessionState | undefined>;
+export type Mutate = (route: string, payload: object, method?: 'PATCH' | 'POST',
+  onError?: (message:string)=>void) => Promise<SessionState | undefined>;
+export const previewId = (id:string,index:number) => 'adjustment-'+id+'-'+index;
 export const dateOf = (iso: string) => iso.slice(0, 10);
 export const hm = (iso: string) => iso.slice(11, 16);
 export const short = (iso: string) => iso.slice(5, 10).replace('-', '/');
