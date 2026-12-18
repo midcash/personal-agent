@@ -41,7 +41,9 @@ npm.cmd run dev:console
 ## 离线检查与宿主自检
 
 - `npm.cmd run check:docs` 无需安装依赖。检查根目录、`docs/` 和 `.github/` 下 Markdown 的仓内相对链接、标题锚点，以及 README 中的仓内代码路径和必要运行文件。它无法判断内容是否过时，也不会执行文档中的命令。
-- `npm.cmd run check` 依次执行上述文档检查、类型检查、ESLint、依赖边界检查、Vitest 和 Console 构建。单独运行测试可用 `npm.cmd run test -- tests/host-foundation.test.ts`。
+- `npm.cmd run check` 依次执行上述文档检查、类型检查、ESLint、依赖边界检查、属性测试清单检查、Vitest 与测试名清单核对，最后构建 Console。ESLint 启用 JS 与 TypeScript 推荐规则，前端另启用 React Hooks 规则，警告也算失败。单独运行测试可用 `npm.cmd run test -- tests/host-foundation.test.ts`。
+- [属性测试清单](tests/property-coverage.json)把 `src/core/` 的每个运行时导出标为属性测试、豁免或暂缓，后两类须写明理由。标为属性测试的导出必须由 fast-check 断言实际调用到，同名的回调参数等遮蔽绑定不算。新增未标注的导出、删掉属性测试或留下过期条目都会失败。
+- [测试名清单](tests/test-inventory.json)记录 Vitest 实际收集并通过的全部用例。用例被删除、改名、跳过、重名或未登记时检查失败。有意新增、删除或改名用例后运行 `npm.cmd run test:inventory` 重写清单。新增用例无需说明，删除或改名的用例要在 PR 中逐项说明原因。
 
 [CI](.github/workflows/ci.yml) 对仅修改 Markdown 的 PR 跳过依赖安装，只运行文档检查。其他 PR、无法判定变更范围的 PR 和推送到 `main` 的提交均运行完整检查。
 

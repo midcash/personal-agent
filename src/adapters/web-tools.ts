@@ -116,10 +116,10 @@ async function withTimeoutSignal<T>(
     return await fn(controller.signal);
   } catch (error) {
     if (timedOut) {
-      throw new Error(`${label}超时（超过 ${timeoutMs}ms）`);
+      throw new Error(`${label}超时（超过 ${timeoutMs}ms）`, {cause: error});
     }
     if (parentSignal?.aborted) {
-      throw new Error(`${label}已取消`);
+      throw new Error(`${label}已取消`, {cause: error});
     }
     throw error;
   } finally {
@@ -404,7 +404,7 @@ export async function validateAndResolveFetchUrl(
     );
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    throw new Error(`DNS 解析失败（${normalizedHost}）：${message}`);
+    throw new Error(`DNS 解析失败（${normalizedHost}）：${message}`, {cause: error});
   }
 
   if (!addresses || addresses.length === 0) {
@@ -1208,7 +1208,7 @@ export async function executeWebSearch(
       const message = error instanceof Error ? error.message : String(error);
       errors.push(`${currentEngine}: ${message}`);
       if (params.abortSignal?.aborted) {
-        throw new Error('搜索已取消');
+        throw new Error('搜索已取消', {cause: error});
       }
     }
   }
@@ -1324,8 +1324,8 @@ export function webTools(event: (kind: 'tool') => void, deps?: WebToolsDeps) {
         '网页抓取',
         async signal => {
           let currentUrl = url;
-          let response: Response | null = null;
-          let finalUrl = url;
+          let response: Response;
+          let finalUrl: string;
 
           for (let redirectCount = 0; ; redirectCount++) {
             const {url: validatedUrl, pinnedAddress} = await validateAndResolveFetchUrl(currentUrl, lookupFn, signal);

@@ -110,7 +110,7 @@ describe('SSRF, IP, and URL validator property tests', () => {
 
     const malformedIpArb = fc.oneof(
       fc.constantFrom('', '   ', ':::', '1::2::3', '127.0.0.256', '2001:db8::gggg', 'example.com', '1.2.3'),
-      fc.string({minLength: 1, maxLength: 32}).filter(s => !/^[0-9a-fA-F:.\[\]]+$/.test(s)),
+      fc.string({minLength: 1, maxLength: 32}).filter(s => !/^[0-9a-fA-F:.[\]]+$/.test(s)),
     );
     fc.assert(
       fc.property(malformedIpArb, raw => {

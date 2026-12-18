@@ -1,6 +1,17 @@
+import js from '@eslint/js';
+import {defineConfig} from 'eslint/config';
+import reactHooks from 'eslint-plugin-react-hooks';
 import tseslint from 'typescript-eslint';
 
-export default [
+const TS_FILES = [
+  'src/**/*.ts',
+  'src/web/**/*.tsx',
+  'scripts/**/*.ts',
+  'tests/**/*.ts',
+  'vitest.config.ts',
+];
+
+export default defineConfig([
   {
     ignores: [
       '.*',
@@ -15,24 +26,22 @@ export default [
     ],
   },
   {
-    files: [
-      'src/**/*.ts',
-      'src/web/**/*.tsx',
-      'scripts/**/*.ts',
-      'tests/**/*.ts',
-      'vitest.config.ts',
-    ],
+    files: TS_FILES,
+    extends: [js.configs.recommended, tseslint.configs.recommended],
     languageOptions: {
-      parser: tseslint.parser,
       ecmaVersion: 2023,
       sourceType: 'module',
     },
     rules: {
-      'no-debugger': 'error',
-      'no-dupe-keys': 'error',
+      // typescript-eslint turns no-unreachable off, but tsc only hints at unreachable code by default.
       'no-unreachable': 'error',
-      'no-constant-binary-expression': 'error',
+      // Omitting fields with a rest pattern, or naming a required but unused parameter `_x`, is deliberate.
+      '@typescript-eslint/no-unused-vars': ['error', {argsIgnorePattern: '^_', ignoreRestSiblings: true}],
     },
+  },
+  {
+    files: ['src/web/**/*.{ts,tsx}'],
+    extends: [reactHooks.configs.flat.recommended],
   },
   {
     files: ['src/**/*.ts'],
@@ -68,4 +77,4 @@ export default [
       ],
     },
   },
-];
+]);
