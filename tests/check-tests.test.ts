@@ -61,6 +61,8 @@ describe('property coverage gate', () => {
   test('blocks a new core module with runtime exports but accepts a type-only module', () => {
     expect(problems({'src/core/extra.ts': 'export function twice(n: number) { return n * 2; }\n'}))
       .toEqual([`src/core/extra.ts: runtime exports twice are not listed in ${PROPERTY_MANIFEST}`]);
+    expect(problems({'src/core/extra.mts': 'export const half = (n: number) => n / 2;\n'}))
+      .toEqual([`src/core/extra.mts: runtime exports half are not listed in ${PROPERTY_MANIFEST}`]);
   });
 
   test('blocks a property export that only an example test uses', () => {
@@ -74,6 +76,24 @@ test('examples', () => {
 `;
     expect(problems({'tests/rules.property.test.ts': example}))
       .toEqual(['src/core/rules.ts#clamp: listed as property but no fast-check run in tests/ reaches it']);
+  });
+
+  test('blocks a callback parameter that only shadows a property export', () => {
+    const shadowed = PROPERTIES.replace('fc.integer(), inRange', 'fc.integer(), bound => bound >= 0');
+    expect(problems({'tests/rules.property.test.ts': shadowed}))
+      .toEqual(['src/core/rules.ts#clamp: listed as property but no fast-check run in tests/ reaches it']);
+  });
+
+  test('counts a named fast-check runner and a shorthand reference', () => {
+    const named = `import {assert, integer, property} from 'fast-check';
+import {test} from 'vitest';
+import {clamp, width} from '../src/core/rules.ts';
+const apply = (rules: {clamp: (n: number) => number}, n: number) => rules.clamp(n);
+test('rules hold', () => {
+  assert(property(integer(), n => apply({clamp}, n) >= 0 && width({start: 0, end: n}) === n));
+});
+`;
+    expect(problems({'tests/rules.property.test.ts': named})).toEqual([]);
   });
 
   test('blocks deleting the property test', () => {

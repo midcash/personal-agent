@@ -63,77 +63,90 @@ export function runtimeExports(root: string, file: string): {names: string[]; pr
   return {names, problems};
 }
 
+/** Parse test files together so each name resolves to its own scope. Imports stay unresolved. */
+export function testProgram(root: string, testFiles: readonly string[]) {
+  return ts.createProgram(testFiles.map(file => path.join(root, file)), {
+    noResolve: true, noLib: true, types: [], noEmit: true, allowImportingTsExtensions: true,
+  });
+}
+
+/** The import a declaration binds. `name` is the imported export, or undefined for a namespace. */
+function importOf(declaration: ts.Declaration): {specifier: string; name: string | undefined} | undefined {
+  let clause: ts.ImportClause;
+  let name: string | undefined;
+  if (ts.isImportSpecifier(declaration)) {
+    if (declaration.isTypeOnly) return;
+    clause = declaration.parent.parent;
+    name = (declaration.propertyName ?? declaration.name).text;
+  } else if (ts.isNamespaceImport(declaration)) {
+    clause = declaration.parent;
+  } else if (ts.isImportClause(declaration)) {
+    clause = declaration;
+    name = 'default';
+  } else {
+    return;
+  }
+  const specifier = clause.parent.moduleSpecifier;
+  if (clause.isTypeOnly || !ts.isStringLiteral(specifier)) return;
+  return {specifier: specifier.text, name};
+}
+
 /**
  * Map module path to the exports that some fast-check run reaches. A run is an `fc.assert` or `fc.check`
  * call. Its arguments count, and so do the local functions and constants they use, transitively.
+ * Names resolve by scope, so a parameter that shadows an import does not count.
  */
-export function propertyReferences(root: string, file: string): Map<string, Set<string>> {
-  const source = parse(root, file);
-  const fastCheck = new Set<string>();
-  const runners = new Set<string>();
-  const imported = new Map<string, {module: string; name: string}>();
-  const namespaces = new Map<string, string>();
-  for (const statement of source.statements) {
-    if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) continue;
-    const clause = statement.importClause;
-    if (!clause || clause.isTypeOnly) continue;
-    const specifier = statement.moduleSpecifier.text;
-    const bindings = clause.namedBindings;
-    if (specifier === 'fast-check') {
-      if (clause.name) fastCheck.add(clause.name.text);
-      if (bindings && ts.isNamespaceImport(bindings)) fastCheck.add(bindings.name.text);
-      if (bindings && ts.isNamedImports(bindings)) {
-        for (const element of bindings.elements) {
-          if (['assert', 'check'].includes((element.propertyName ?? element.name).text)) runners.add(element.name.text);
-        }
-      }
-      continue;
+export function propertyReferences(program: ts.Program, root: string, file: string): Map<string, Set<string>> {
+  const source = program.getSourceFile(path.join(root, file));
+  if (!source) throw new Error(`${file} is not part of the test program`);
+  const checker = program.getTypeChecker();
+  const declarations = (node: ts.Node) => {
+    const symbol = ts.isShorthandPropertyAssignment(node.parent) && node.parent.name === node
+      ? checker.getShorthandAssignmentValueSymbol(node.parent) : checker.getSymbolAtLocation(node);
+    return symbol?.declarations ?? [];
+  };
+  const fastCheck = (node: ts.Node) => declarations(node).map(importOf).find(i => i?.specifier === 'fast-check');
+  const runner = (callee: ts.Expression) => {
+    if (ts.isPropertyAccessExpression(callee)) {
+      // `fc.assert` through a default or namespace import of fast-check.
+      const binding = fastCheck(callee.expression);
+      return !!binding && (binding.name === undefined || binding.name === 'default') &&
+        ['assert', 'check'].includes(callee.name.text);
     }
-    if (!specifier.startsWith('.')) continue;
-    const module = path.posix.normalize(path.posix.join(path.posix.dirname(file), specifier));
-    if (clause.name) imported.set(clause.name.text, {module, name: 'default'});
-    if (bindings && ts.isNamespaceImport(bindings)) namespaces.set(bindings.name.text, module);
-    if (bindings && ts.isNamedImports(bindings)) {
-      for (const element of bindings.elements) {
-        if (!element.isTypeOnly) imported.set(element.name.text, {module, name: (element.propertyName ?? element.name).text});
-      }
+    if (ts.isIdentifier(callee)) {
+      const name = fastCheck(callee)?.name;
+      return name === 'assert' || name === 'check';
     }
-  }
+    return false;
+  };
 
-  const locals = new Map<string, ts.Node[]>();
   const runs: ts.Node[] = [];
   const index = (node: ts.Node) => {
-    if ((ts.isVariableDeclaration(node) || ts.isFunctionDeclaration(node)) && node.name && ts.isIdentifier(node.name)) {
-      locals.set(node.name.text, [...locals.get(node.name.text) ?? [], node]);
-    }
-    if (ts.isCallExpression(node)) {
-      const callee = node.expression;
-      if ((ts.isIdentifier(callee) && runners.has(callee.text)) ||
-        (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) &&
-          fastCheck.has(callee.expression.text) && ['assert', 'check'].includes(callee.name.text))) {
-        runs.push(...node.arguments);
-      }
-    }
+    if (ts.isCallExpression(node) && runner(node.expression)) runs.push(...node.arguments);
     ts.forEachChild(node, index);
   };
   index(source);
 
   const covered = new Map<string, Set<string>>();
-  const mark = (module: string, name: string) => covered.set(module, (covered.get(module) ?? new Set()).add(name));
+  const mark = (specifier: string, name: string) => {
+    if (!specifier.startsWith('.')) return;
+    const module = path.posix.normalize(path.posix.join(path.posix.dirname(file), specifier));
+    covered.set(module, (covered.get(module) ?? new Set()).add(name));
+  };
   const seen = new Set<ts.Node>();
   const visit = (node: ts.Node): void => {
-    const parent = node.parent;
     if (ts.isPropertyAccessExpression(node)) {
-      if (ts.isIdentifier(node.expression) && namespaces.has(node.expression.text)) {
-        mark(namespaces.get(node.expression.text)!, node.name.text);
+      for (const binding of declarations(node.expression).map(importOf)) {
+        if (binding && binding.name === undefined) mark(binding.specifier, node.name.text);
       }
       return visit(node.expression);
     }
-    if (ts.isIdentifier(node) && !(ts.isPropertyAssignment(parent) && parent.name === node)) {
-      const binding = imported.get(node.text);
-      if (binding) mark(binding.module, binding.name);
-      for (const declaration of locals.get(node.text) ?? []) {
-        if (!seen.has(declaration)) {
+    if (ts.isIdentifier(node)) {
+      for (const declaration of declarations(node)) {
+        const binding = importOf(declaration);
+        if (binding?.name !== undefined) mark(binding.specifier, binding.name);
+        if ((ts.isVariableDeclaration(declaration) || ts.isFunctionDeclaration(declaration)) &&
+          declaration.getSourceFile() === source && !seen.has(declaration)) {
           seen.add(declaration);
           ts.forEachChild(declaration, visit);
         }
@@ -185,7 +198,7 @@ export function findPropertyCoverageProblems(root = ROOT): PropertyCoverage {
 
   for (const scope of PROPERTY_SCOPE) {
     for (const file of files(root, scope.replace(/\/$/, ''))) {
-      if (!/\.tsx?$/.test(file) || file.endsWith('.d.ts') || Object.hasOwn(modules, file)) continue;
+      if (!/\.(?:[cm]?ts|tsx)$/.test(file) || /\.d\.[cm]?ts$/.test(file) || Object.hasOwn(modules, file)) continue;
       const {names, problems: unsupported} = runtimeExports(root, file);
       problems.push(...unsupported);
       if (names.length) problems.push(`${file}: runtime exports ${names.join(', ')} are not listed in ${PROPERTY_MANIFEST}`);
@@ -193,9 +206,10 @@ export function findPropertyCoverageProblems(root = ROOT): PropertyCoverage {
   }
 
   const references = new Map<string, Set<string>>();
-  for (const file of files(root, 'tests')) {
-    if (!file.endsWith('.test.ts')) continue;
-    for (const [module, names] of propertyReferences(root, file)) {
+  const testFiles = [...files(root, 'tests')].filter(file => file.endsWith('.test.ts'));
+  const program = testProgram(root, testFiles);
+  for (const file of testFiles) {
+    for (const [module, names] of propertyReferences(program, root, file)) {
       references.set(module, new Set([...references.get(module) ?? [], ...names]));
     }
   }
