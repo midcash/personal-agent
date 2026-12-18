@@ -126,6 +126,7 @@ export function openLocalCalendar(dataDir: string, now: () => number) {
     if (old) {
       db.prepare('UPDATE tasks SET payload=? WHERE id=?').run(JSON.stringify(task), task.id);
     } else {
+      if (db.prepare('SELECT 1 FROM tasks WHERE id=?').get(task.id)) throw new CalendarError('任务标识已存在');
       db.prepare('INSERT INTO tasks VALUES (?, ?)').run(task.id, JSON.stringify(task));
     }
     return task.id;

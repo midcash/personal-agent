@@ -32,7 +32,14 @@ export function consoleCalendar(dataDir: string, now: () => number) {
     async createStudyEvent(data) {
       const armed = takeFault();
       if (armed === 'reject') return {rejected:true};
-      const event = actual.createStudyEvent(data);
+      let event;
+      try {
+        event = actual.createStudyEvent(data);
+      } catch (error) {
+        // A calendar refusal changed nothing. The port reports it explicitly, never as an unknown outcome.
+        if (error instanceof CalendarError) return {rejected:true};
+        throw error;
+      }
       afterWrite(armed);
       return event;
     },

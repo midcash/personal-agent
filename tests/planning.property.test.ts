@@ -238,6 +238,20 @@ describe('deterministic scheduling properties', () => {
     }), pbtParams({seedOffset: 408, numRuns: 400}));
   });
 
+  test('PREF-01: an availability check never accepts a slot that starts part-way through a minute', () => {
+    fc.assert(fc.property(scenarioArb({maxTasks: 1}), fc.integer({min: -120, max: 16 * 24 * 60}),
+      fc.integer({min: 1, max: MINUTE - 1}), (s, offset, ms) => {
+        const start = Math.floor(s.now / MINUTE) * MINUTE + offset * MINUTE + ms;
+        expect(availability(s.now, s.deadline, s.prefs, s)(s.tasks[0], start)).toBe(false);
+      }), pbtParams({seedOffset: 420, numRuns: 400}));
+  });
+
+  test('PREF-01: availability rejects a quiet-hours slot that starts part-way through a minute', () => {
+    const now = Date.parse('2026-12-18T00:00:00+08:00');
+    const fits = availability(now, '2026-12-19T00:00:00+08:00', DEFAULT_HARD_PREFERENCES, {busy: [], study: []});
+    expect(fits({title: '联调', output: '脚本', minutes: 30, effort: 'deep'}, Date.parse('2026-12-18T03:00:00.500+08:00'))).toBe(false);
+  });
+
   test('PREF-01: repeated availability checks never accept more task minutes on a day than its cap', () => {
     fc.assert(fc.property(scenarioArb(), fc.array(fc.integer({min: 0, max: 3 * 24 * 12}), {minLength: 1, maxLength: 12}), (s, steps) => {
       const fits = availability(s.now, s.deadline, s.prefs, s);

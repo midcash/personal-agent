@@ -146,7 +146,8 @@ export function availability(now: number, deadline: string, prefs: HardPreferenc
   return (task: Goal['tasks'][number], start: number) => {
     const {minutes, effort} = task;
     const end = start + minutes * minute;
-    if (start < now || end > limit || minutes < prefs.slotMinMinutes || minutes > prefs.slotMaxMinutes) return false;
+    // Windows and quiet hours are checked per whole minute, so a slot must start on one.
+    if (start % minute || start < now || end > limit || minutes < prefs.slotMinMinutes || minutes > prefs.slotMaxMinutes) return false;
     const day = midnight(dateAt(start));
     const offset = (start - day) / minute;
     if (offset + minutes > 1440) return false;

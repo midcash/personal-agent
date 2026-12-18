@@ -298,7 +298,10 @@ const createStudy = fc.record({title: titleArb, at: gridArb, steps: stepsArb, ta
       return !!added;
     }, {rejected: true});
     if (outcome.armed === 'reject' || !ok) {
-      if (outcome.armed !== 'reject') expect(outcome.error).toBeInstanceOf(CalendarError);
+      if (outcome.armed !== 'reject') {
+        expect(outcome.error).toBeUndefined();
+        expect(outcome.value).toEqual({rejected: true});
+      }
       return verify(m, s);
     }
     expect(outcome.error).toBeUndefined();
@@ -544,8 +547,12 @@ const conflict = fc.nat().map(pick => command('conflict #' + pick, async (m, s) 
   if (!m.sent.length) return;
   const sent = m.sent[pick % m.sent.length];
   if (!sent.agent) return refused(m, s, () => sent.conflict(s));
-  const outcome = await agentCall(m, () => sent.conflict(s), () => false, sent.label === 'createStudy' ? {rejected: true} : 'error');
-  if (outcome.armed !== 'reject') expect(outcome.error).toBeInstanceOf(CalendarError);
+  const create = sent.label === 'createStudy';
+  const outcome = await agentCall(m, () => sent.conflict(s), () => false, create ? {rejected: true} : 'error');
+  if (outcome.armed !== 'reject') {
+    if (create) expect(outcome.value).toEqual({rejected: true});
+    else expect(outcome.error).toBeInstanceOf(CalendarError);
+  }
   await verify(m, s);
 }));
 

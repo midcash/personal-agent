@@ -160,6 +160,16 @@ test('REC-01/02: lost receipt and failed read leave one independently verifiable
   expect(fresh.history(created.id)).toHaveLength(2);
 });
 
+test('REC-01: a new creation request that reuses an existing task identity is an explicit rejection', async () => {
+  const {calendar} = fixture();
+  const request = {...first, idempotencyKey: 'key', task: {id: 'plan:task', title: '联调', goal: '演示'}};
+  await calendar.port.createStudyEvent(request);
+  const before = {agenda: calendar.agenda(), tasks: calendar.tasks()};
+  await expect(calendar.port.createStudyEvent({...request, idempotencyKey: 'other', ...second}))
+    .resolves.toEqual({rejected: true});
+  expect({agenda: calendar.agenda(), tasks: calendar.tasks()}).toEqual(before);
+});
+
 test('AUTH-01/03: the replanning agent receives no edit, delete, restore or lock capability', () => {
   const {calendar} = fixture();
   expect(Object.keys(calendar.agent).sort()).toEqual([
