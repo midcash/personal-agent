@@ -5,7 +5,6 @@ import {describe, expect, test} from 'vitest';
 import fc from 'fast-check';
 import {consoleCalendar} from '../src/adapters/console-calendar.ts';
 import {CalendarError} from '../src/core/calendar-port.ts';
-import {compatibleParallel} from '../src/core/adjustment-rules.ts';
 import {DEFAULT_HARD_PREFERENCES, type HardPreferences} from '../src/core/schemas.ts';
 import type {
   Adjustment, CalendarChange, ChangeItem, Fault, LocalEvent, LocalTask, ParallelFit, TaskChange,
@@ -44,6 +43,11 @@ type Model = {
   blockRead: boolean;
   seq: number;
 };
+
+// CAL-06 as documented, independent of the code under test: a seated passenger may listen or read,
+// a walker may only listen to light material, and nothing else runs in parallel.
+const admits = (fit: ParallelFit | undefined, effort: ChangeItem['effort']) => !!fit &&
+  (fit.host === 'seated' ? fit.activity !== 'other' : fit.host === 'walking' && fit.activity === 'listening' && effort === 'light');
 
 const publicOf = ({description: _hidden, ...event}: LocalEvent): LocalEvent => event;
 const byId = <T extends {id: string}>(list: readonly T[]) => [...list].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
@@ -127,8 +131,8 @@ const optBool = fc.option(fc.boolean(), {nil: undefined});
 const optMinutes = fc.option(fc.oneof(fc.integer({min: 0, max: 180}), fc.constant(null)), {nil: undefined});
 
 // CAL-04/TASK-02: the owner creates an event, optionally linked to an existing or a new task.
-const userCreate = fc.record({
-  title: titleArb, at: gridArb, steps: stepsArb, locked: optBool, parallel: optBool, pick: fc.nat(),
+const ownerCreate = (parallel: fc.Arbitrary<boolean | undefined>) => fc.record({
+  title: titleArb, at: gridArb, steps: stepsArb, locked: optBool, parallel, pick: fc.nat(),
   link: fc.constantFrom('none', 'none', 'task', 'new', 'missing'), newTask: fc.constantFrom('研读', '研读', '  '),
 }).map(v => command('userCreate ' + JSON.stringify(v), async (m, s) => {
   const tasks = [...m.tasks.keys()];
@@ -156,6 +160,9 @@ const userCreate = fc.record({
     conflict: async s2 => s2.cal.change({...input, title: input.title + '改'})});
   await verify(m, s);
 }));
+const userCreate = ownerCreate(optBool);
+// CAL-06: the owner allows parallel work during a trip.
+const userCreateTrip = ownerCreate(fc.constant(true));
 
 // CAL-04/AUTH-01: owner edits keep ID, source and lock unless the owner changes them, and check the version.
 const userEdit = fc.record({
@@ -334,14 +341,16 @@ const fitArb: fc.Arbitrary<ParallelFit | undefined> = fc.oneof(
     activity: fc.constantFrom('listening' as const, 'reading' as const, 'other' as const)})},
   {weight: 1, arbitrary: fc.constant(undefined)},
 );
+const parallelArb = fc.record({kind: fc.constant('parallel' as const), pick: fc.nat(), enabled: fc.boolean(),
+  offset: fc.integer({min: 0, max: 4}), steps: fc.integer({min: 1, max: 4}), effort: effortArb,
+  title: fc.constantFrom('阅读', '背单词', '开会'), fit: fitArb});
 const itemArb: fc.Arbitrary<ItemSpec> = fc.oneof(
   {weight: 4, arbitrary: fc.record({kind: fc.constant('move' as const), pick: fc.nat(), movable: fc.boolean(), at: gridArb, steps: fc.integer({min: 1, max: 8}),
     effort: effortArb, stale: fc.constantFrom('none' as const, 'none' as const, 'none' as const, 'version' as const,
       'taskVersion' as const, 'from' as const, 'title' as const)})},
   {weight: 1, arbitrary: fc.record({kind: fc.constant('continue' as const), pick: fc.nat(), at: gridArb, steps: fc.integer({min: 1, max: 8}),
     effort: effortArb, stale: fc.constantFrom('none' as const, 'none' as const, 'taskVersion' as const)})},
-  {weight: 1, arbitrary: fc.record({kind: fc.constant('parallel' as const), pick: fc.nat(), enabled: fc.boolean(), offset: fc.integer({min: 0, max: 4}),
-    steps: fc.integer({min: 1, max: 4}), effort: effortArb, title: fc.constantFrom('阅读', '背单词', '开会'), fit: fitArb})},
+  {weight: 1, arbitrary: parallelArb},
 );
 
 function buildItem(m: Model, spec: ItemSpec): ChangeItem | undefined {
@@ -355,12 +364,14 @@ function buildItem(m: Model, spec: ItemSpec): ChangeItem | undefined {
   }
   // Half the items target events the agent may use, the rest any event, including locked or deleted ones.
   const all = currentEvents(m);
-  const usable = all.filter(e => !e.deleted && (spec.kind === 'move' ? spec.movable && !e.locked : spec.enabled && e.parallel));
+  const usable = all.filter(e => !e.deleted && (spec.kind === 'move' ? spec.movable && !e.locked :
+    spec.enabled && e.parallel && Date.parse(e.end) > m.clock.ms));
   const events = usable.length ? usable : all;
   if (!events.length) return;
   const event = events[spec.pick % events.length];
   if (spec.kind === 'parallel') {
-    const start = Date.parse(event.start) + spec.offset * 15 * MINUTE;
+    // An enabled item starts inside the host and no earlier than now. The clock moves in quarter hours.
+    const start = (spec.enabled ? Math.max(Date.parse(event.start), m.clock.ms) : Date.parse(event.start)) + spec.offset * 15 * MINUTE;
     return {title: spec.title, effort: spec.effort, parallelWith: event.id, start: iso(start), end: iso(start + spec.steps * 15 * MINUTE),
       ...spec.fit ? {fit: spec.fit} : {}};
   }
@@ -423,7 +434,7 @@ function checkCommitted(m: Model, before: Model['events'], items: ChangeItem[], 
       host = active.find(e => e.id === item.parallelWith);
       expect(host?.parallel).toBe(true);
       // Only a classified pair the matrix admits.
-      expect(!!item.fit && compatibleParallel(item.fit, item.effort)).toBe(true);
+      expect(admits(item.fit, item.effort)).toBe(true);
       expect(a >= Date.parse(host!.start) && b <= Date.parse(host!.end)).toBe(true);
     }
     for (const other of active) {
@@ -440,8 +451,29 @@ function checkCommitted(m: Model, before: Model['events'], items: ChangeItem[], 
   });
 }
 
-/** A lone, valid move of an unlocked future event to a free slot must not be refused. */
+/** Task-linked minutes on the local day that starts at `day`, over the given events. */
+const linkedMinutes = (events: readonly LocalEvent[], day: number) => events.filter(e => e.taskId).reduce((sum, e) =>
+  sum + Math.max(0, Math.min(Date.parse(e.end), day + DAY) - Math.max(Date.parse(e.start), day)) / MINUTE, 0);
+
+/** CAL-06: a lone new activity inside a live parallel host, in a classified pair the matrix admits, with free time around it. */
+function mustAcceptParallel(m: Model, item: ChangeItem, prefs: HardPreferences) {
+  const host = m.events.get(item.parallelWith!) && latest(m, item.parallelWith!);
+  if (!host || host.deleted || !host.parallel || item.taskId !== undefined || !admits(item.fit, item.effort)) return false;
+  const [a, b] = span(item);
+  const length = (b - a) / MINUTE;
+  if (length < prefs.slotMinMinutes || length > prefs.slotMaxMinutes) return false;
+  // Quiet hours here are 00:00–00:01, and a slot never crosses midnight.
+  if (a < m.clock.ms || a < Date.parse(host.start) || b > Date.parse(host.end) || a < localDay(a) + MINUTE || b > localDay(a) + DAY) return false;
+  const buffer = prefs.bufferMinutes * MINUTE;
+  const others = activeEvents(m).filter(e => e.id !== host.id);
+  if (others.some(e => Date.parse(e.start) < b + buffer && Date.parse(e.end) > a - buffer)) return false;
+  // The new activity becomes a task, and a linked host still counts towards the cap.
+  return linkedMinutes(activeEvents(m), localDay(a)) + length <= prefs.dailyCapMinutes;
+}
+
+/** A lone, valid move of an unlocked future event to a free slot, or a valid parallel activity, must not be refused. */
 function mustAccept(m: Model, items: ChangeItem[], prefs: HardPreferences) {
+  if (items.length === 1 && items[0].parallelWith !== undefined) return mustAcceptParallel(m, items[0], prefs);
   if (items.length !== 1 || !items[0].id || items[0].extend) return false;
   const [item] = items;
   const length = (Date.parse(item.end) - Date.parse(item.start)) / MINUTE;
@@ -455,11 +487,11 @@ function mustAccept(m: Model, items: ChangeItem[], prefs: HardPreferences) {
   if (Date.parse(old.start) <= m.clock.ms || a < m.clock.ms || b > localDay(a) + DAY) return false;
   const others = activeEvents(m).filter(e => e.id !== old.id);
   if (others.some(e => Date.parse(e.start) < b + buffer && Date.parse(e.end) > a - buffer)) return false;
-  const day = localDay(a);
-  const used = others.filter(e => e.taskId).reduce((sum, e) =>
-    sum + Math.max(0, Math.min(Date.parse(e.end), day + DAY) - Math.max(Date.parse(e.start), day)) / MINUTE, 0);
-  return used + (old.taskId ? (b - a) / MINUTE : 0) <= prefs.dailyCapMinutes;
+  return linkedMinutes(others, localDay(a)) + (old.taskId ? (b - a) / MINUTE : 0) <= prefs.dailyCapMinutes;
 }
+
+// Counts parallel activities that committed, so the CAL-06 checks above are known to have run.
+let committedParallel = 0;
 
 /** Applies a confirmed adjustment and checks that it committed all items or none. */
 async function runAdjustment(m: Model, s: Sut, items: ChangeItem[], v: {buffer: number; wrongApproval: boolean}) {
@@ -474,7 +506,7 @@ async function runAdjustment(m: Model, s: Sut, items: ChangeItem[], v: {buffer: 
   if (!ids) {
     if (outcome.armed !== 'reject') {
       expect(outcome.error).toBeInstanceOf(CalendarError);
-      expect(expectAccept, 'a valid move into a free slot was refused').toBe(false);
+      expect(expectAccept, 'a valid move or parallel activity was refused').toBe(false);
     }
     return verify(m, s);
   }
@@ -502,6 +534,7 @@ async function runAdjustment(m: Model, s: Sut, items: ChangeItem[], v: {buffer: 
   });
   m.adjustments.set(plan.id, ids.map(id => ({id, version: latest(m, id).version})));
   checkCommitted(m, before, plan.items, ids, prefs);
+  committedParallel += plan.items.filter(item => item.parallelWith !== undefined).length;
   remember(m, {label: 'adjust', agent: true, result: ids,
     send: async s2 => s2.cal.agent.applyAdjustment(plan, plan.id, prefs, new Map()),
     conflict: async s2 => s2.cal.agent.applyAdjustment({...plan, items: plan.items.map(item =>
@@ -520,6 +553,12 @@ const adjust = fc.record({items: fc.oneof({weight: 3, arbitrary: fc.tuple(itemAr
     if (items.some(item => !item)) return;
     await runAdjustment(m, s, items as ChangeItem[], v);
   }));
+
+// CAL-06: a lone activity during a trip commits exactly when the host, the classified pair and the free time allow it.
+const adjustParallel = fc.record({item: parallelArb, ...approvalArb}).map(v => command('adjustParallel ' + JSON.stringify(v), async (m, s) => {
+  const item = buildItem(m, v.item);
+  if (item) await runAdjustment(m, s, [item], v);
+}));
 
 // DAY-02: extend the current event and push the following events back by the same amount.
 const extendChain = fc.record({pick: fc.nat(), movable: fc.boolean(), steps: fc.integer({min: 1, max: 4}),
@@ -591,8 +630,8 @@ const arm = fc.constantFrom<Fault>('reject', 'lost', 'lost-read').map(fault => c
 describe('local calendar model', () => {
   test('CAL-04/TASK-01..03/AUTH-01..03/REC-01..04/DAY-02: owner edits, agent writes, replays, faults and restarts match the documented model', async () => {
     const commands = fc.commands([
-      userCreate, userCreate, userEdit, userDelete, saveTask, saveProgress, createStudy, createStudy,
-      adjust, adjust, adjust, extendChain, extendChain, replay, conflict, restart, advance, arm,
+      userCreate, userCreate, userCreateTrip, userEdit, userDelete, saveTask, saveProgress, createStudy, createStudy,
+      adjust, adjust, adjust, adjustParallel, adjustParallel, extendChain, extendChain, replay, conflict, restart, advance, arm,
     ], {maxCommands: 40, size: 'max'});
     await fc.assert(fc.asyncProperty(commands, async cmds => {
       const dir = mkdtempSync(join(tmpdir(), 'cm-calendar-model-'));
@@ -608,6 +647,8 @@ describe('local calendar model', () => {
         rmSync(dir, {recursive: true, force: true});
       }
     }), pbtParams({seedOffset: 501, stateful: true, numRuns: 150}));
+    // A smaller PBT_RUNS may legitimately reach none.
+    if (process.env.PBT_RUNS === undefined) expect(committedParallel, 'no parallel activity was ever accepted').toBeGreaterThan(0);
   }, 120_000);
   test('DAY-02: extending the running event and pushing back its followers commits exactly when no follower has been started', async () => {
     const progressArb = fc.oneof({weight: 4, arbitrary: fc.constant('unknown')}, fc.constantFrom('not-started', 'partial', 'worked', 'done'));
