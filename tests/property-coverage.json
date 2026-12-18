@@ -35,14 +35,14 @@
     },
     "src/core/planning.ts": {
       "property": [
-        "needsClarification", "planPreferences", "availability", "resolveDeadline", "revisedDeadline",
+        "planPreferences", "availability", "resolveDeadline", "revisedDeadline",
         "planWindow", "schedule", "stillFits"
       ],
       "exempt": {
         "IntentSchema": "模型输出结构声明。数值约束复用已属性测试的 PlanConstraints。"
       },
       "deferred": {
-        "reviewGoal": "依赖中文日期与偏好正则。按拍板 2 与 PR B 的受限模型抽取一起处理。"
+        "reviewGoal": "依赖中文日期与偏好正则。按拍板 2 本轮不改；planning.test.ts 的属性测试已覆盖其中小时与分钟换算的数值规则。"
       }
     },
     "src/core/replanning.ts": {

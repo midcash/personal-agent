@@ -80,11 +80,6 @@ export function reviewGoal(goal: Goal, source: string, base: HardPreferences, pr
   return typeof checked === 'string' ? checked : {...goal, constraints: checked};
 }
 
-export function needsClarification(goal: Goal, source: string, base: HardPreferences, previous?: Goal) {
-  const reviewed = reviewGoal(goal, source, base, previous);
-  return typeof reviewed === 'string' ? reviewed : undefined;
-}
-
 export function resolveDeadline(goal: Goal, now: number, reference = now): string {
   const today = dateAt(reference);
   const relative: Record<string, number> = {今天: 0, 明天: 1, 后天: 2};
