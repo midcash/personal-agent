@@ -1,4 +1,6 @@
 import {randomUUID} from 'node:crypto';
+import {join} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
 import {expect, test} from 'vitest';
 import {at, day, fixture} from './console-fixture.ts';
 
@@ -187,4 +189,24 @@ test('CAL-06: parallel permits compatible audio during walking but not an unsafe
   await add('散步','20:30','21:00',{parallel:true});
   expect((await say('散步时阅读 30 分钟')).adjustments).toHaveLength(0);
   expect((await say('散步时听播客半小时')).adjustments[0].items[0].title).toBe('听播客');
+});
+
+test('REC-04: conversation keys left by an older build are ignored after restart', async () => {
+  const {send, restart, dataDir} = fixture();
+  const {id} = await send('', {});
+  const db = new DatabaseSync(join(dataDir, 'development', id, 'control-plane.sqlite'));
+  try {
+    for (const [key, value] of [
+      ['planning_clarification', JSON.stringify({messages: [{user: '旧目标', question: '几点截止？'}]})],
+      ['review_draft', JSON.stringify({date: '2026-12-15', ids: ['old'], waiting: ['old']})],
+      ['shift_target', JSON.stringify({id: 'old', version: 1, date: '2026-12-15'})],
+      ['overlap:old', 'old'],
+    ]) db.prepare('INSERT OR REPLACE INTO schema_meta VALUES (?, ?)').run(key, value);
+  } finally {
+    db.close();
+  }
+  await restart();
+  const result = await send('/' + id + '/messages', {text: '暂时不用', eventId: randomUUID()});
+  expect(result.messages.filter(m => m.kind === 'overlap')).toEqual([]);
+  expect(result.messages.at(-1)?.user).toBe('暂时不用');
 });

@@ -179,8 +179,8 @@ export function parallel(ctx:Situation,text:string):Suggestion {
   return item ? {items:[item],reason:'「'+host.title+'」允许并行，可以在途中'+title+'，保持行程时间不变。'} : blocked;
 }
 
-export function continueTomorrow(ctx:Situation,tasks:LocalTask[]):Suggestion {
-  const day=addDays(date(ctx.now),1);
+/** Schedule remaining work on the given business day, never before now. */
+export function continueTomorrow(ctx:Situation,tasks:LocalTask[],day:string):Suggestion {
   const items: ChangeItem[]=[];
   const rest=[...ctx.events];
   for (const task of tasks) {

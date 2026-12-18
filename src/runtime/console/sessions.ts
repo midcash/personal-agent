@@ -3,6 +3,7 @@ import {trace, ROOT_CONTEXT, SpanStatusCode, type Span} from '@opentelemetry/api
 import {openJournal, type Profile} from '../../adapters/console-store.ts';
 import {createReviewClock} from '../../control-plane/review-clock.ts';
 import {createReplanning} from '../../control-plane/replanning-session.ts';
+import {interactionState} from '../../control-plane/interaction.ts';
 import {consoleCalendar} from '../../adapters/console-calendar.ts';
 import {Scenario} from './scenarios.ts';
 import {HardPreferencesSchema, SoftStyleMemorySchema} from '../../core/schemas.ts';
@@ -72,6 +73,7 @@ export async function openSession(profile: Profile, settings: Settings, data: st
       get fastModel() { return profile.model === 'pro' ? host.strongModel : host.fastModel; },
     });
     const adjustments = createReplanning(host.store,simulator.agent,clock);
+    adjustments.keepOverlaps(journal.contains);
     const review = await createReviewClock(host);
     await review.tick();
     // A crash between the durable wake and showing its message is safe to replay.
@@ -161,7 +163,7 @@ export async function openSession(profile: Profile, settings: Settings, data: st
     if (!overlaps.length) return;
     const names = overlaps.map(e => '「'+e.title+'」').join('、');
     const runId=randomUUID();
-    store.setMeta('overlap:'+runId,event.id);
+    adjustments.noticeOverlap(runId,event.id);
     journal.append({
       runId, kind:'overlap', at:now(), user:'',
       text:'已保存「'+event.title+'」。它与'+names+'时间重叠，需要我帮你调整吗？',
@@ -214,12 +216,11 @@ export async function openSession(profile: Profile, settings: Settings, data: st
       if (!journal.seen(eventId)) {
         if (typeof input !== 'string' && adjustments.unresolved()) {
           local={kind:'adjustment',text:'请先核对未决日程，日历未变。'};
-        } else if (title && !store.getMeta('planning_clarification') && !adjustments.unresolved() && !/(?:今天|明天|后天|周[一二三四五六日天]|截止|\d[:：点]|\d{4}-\d{2})/.test(title)) {
+        } else if (title && !interactionState(store).read().goal && !adjustments.unresolved() && !/(?:今天|明天|后天|周[一二三四五六日天]|截止|\d[:：点]|\d{4}-\d{2})/.test(title)) {
           simulator.saveTask({requestId: 'chat-'+createHash('sha256').update(eventId).digest('hex'), title});
           local={kind:'task',text:'已记下待排期任务「'+title+'」，日历未变。'};
         } else if (typeof input==='string') {
-          const overlap = /^(?:暂时不用|帮我调整)[。！!]?$/.test(input) ? journal.pendingOverlap() : undefined;
-          local=adjustments.receive(input,eventId,overlap);
+          local=adjustments.receive(input,eventId);
         }
         if (!local) await session.receive(event);
       }
@@ -267,12 +268,13 @@ export async function openSession(profile: Profile, settings: Settings, data: st
     saveTask(input: Parameters<typeof simulator.saveTask>[0]) { simulator.saveTask(input); changed(); },
     async reviewTime(time: string|null) { await review.set(time); changed(); await tick(); },
     resolveOverlap(runId:string, choice:'keep'|'adjust') {
-      const answer = choice === 'keep' ? '暂时不用，保留这次重叠安排。' : '请帮我调整。';
-      if (!journal.resolve(runId,answer)) return;
+      const reply=adjustments.resolveOverlap(runId,choice);
+      if (!reply) return;
+      // The notice is resolved in the same journal commit that shows the reply.
       if (choice==='adjust') {
-        const reply=adjustments.overlap(store.getMeta('overlap:'+runId)??'');
-        journal.append({runId:randomUUID(),at:now(),user:'',outcome:'adjustment',elapsedMs:0,writes:0,verified:0,...reply});
-      }
+        journal.append({runId:'overlap-'+runId,at:now(),user:'',outcome:'adjustment',elapsedMs:0,writes:0,verified:0,...reply});
+      } else journal.resolve(runId,reply.overlapReply!.answer);
+      adjustments.delivered('overlap:'+runId);
       changed();
     },
     decide(id:string, eventId:string, action:'confirm'|'reject'|'verify'|'close') {

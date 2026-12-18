@@ -134,20 +134,20 @@ test('PLAN-01: split remaining work evenly within all caps even when today’s s
   const work = task('接口联调', {progress:'partial', remainingMinutes:60, pending:false});
   const ctx = context([event('接口联调', '09:30', '10:00', {taskId:work.id})], [work]);
   ctx.now = instant(at('09:45'));
-  const items = changes(continueTomorrow(ctx, ctx.tasks));
+  const items = changes(continueTomorrow(ctx, ctx.tasks, '2026-12-19'));
   expect(items.map(i => [i.taskId, i.start, i.end])).toEqual([
     [work.id, at('09:30',19), at('10:00',19)], [work.id, at('10:15',19), at('10:45',19)],
   ]);
   ctx.events.push({...ctx.events[0], id:'future', start:at('11:00',19), end:at('11:30',19)});
-  expect(typeof continueTomorrow(ctx, ctx.tasks)).toBe('string');
+  expect(typeof continueTomorrow(ctx, ctx.tasks, '2026-12-19')).toBe('string');
 });
 
 test('PLAN-01: respect goal slot limits, conserve odd minutes, leave an impossible total unscheduled', () => {
   const work = task('实验', {remainingMinutes:91});
   const ctx = context([], [work]);
   ctx.constraints.set(work.id, {deadline:at('18:00',19), effort:'deep', preferences:{...prefs, slotMaxMinutes:35}});
-  const items = changes(continueTomorrow(ctx, ctx.tasks));
+  const items = changes(continueTomorrow(ctx, ctx.tasks, '2026-12-19'));
   expect(items.map(i => (instant(i.end) - instant(i.start)) / 60000)).toEqual([31,30,30]);
   work.remainingMinutes = 46;
-  expect(typeof continueTomorrow(ctx, ctx.tasks)).toBe('string');
+  expect(typeof continueTomorrow(ctx, ctx.tasks, '2026-12-19')).toBe('string');
 });

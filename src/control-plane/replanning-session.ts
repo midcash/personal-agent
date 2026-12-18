@@ -1,21 +1,22 @@
 import {createHash, randomUUID} from 'node:crypto';
-import {instant, nowInDefaultZone} from '../core/calendar-time.ts';
+import {addDays, instant, nowInDefaultZone} from '../core/calendar-time.ts';
 import type {Adjustment, Exchange, TaskChange} from '../core/console-contracts.ts';
 import {continueTomorrow, handleOverlap, parallel, shiftDay, type Situation, type Suggestion} from '../core/replanning.ts';
 import {planPreferences} from '../core/planning.ts';
 import {CalendarError, type ReplanningCalendar} from '../core/calendar-port.ts';
 import type {ControlPlaneStore} from '../adapters/sqlite-store.ts';
+import {interactionState, type Interaction} from './interaction.ts';
 import {buildReview, parseProgress} from './review.ts';
 
 type Entry = {plan:Adjustment; signature:string};
 type Reply = Pick<Exchange,'text'|'kind'|'adjustment'|'overlapReply'|'resolved'> & Partial<Pick<Exchange,'writes'|'verified'|'outcome'>>;
 type ProgressIntent = {changes:TaskChange[]; question?:string; clarifyIds?:string[]};
 type Turn = {text:string; result:Reply|ProgressIntent};
-type ReviewDraft = {date:string; ids:string[]; waiting:string[]};
-type BoundEvent = {id:string; version:number; taskVersion?:number; date:string};
+type ReviewContext = NonNullable<Interaction['review']>;
 const turnKey=(eventId:string)=>'console:turn:'+eventId;
 
 export function createReplanning(store:ControlPlaneStore, calendar:ReplanningCalendar, clock:()=>number) {
+  const interaction=interactionState(store);
   let entries: Entry[]=JSON.parse(store.getMeta('adjustments') ?? '[]');
   const save=()=>store.setMeta('adjustments',JSON.stringify(entries));
   const now=()=>nowInDefaultZone(clock());
@@ -128,6 +129,14 @@ export function createReplanning(store:ControlPlaneStore, calendar:ReplanningCal
     return {...verify(plan),writes:plan.items.length};
   }
   function review(message:Exchange) {
+    const today=now().slice(0,10);
+    const date=message.reviewThrough ?? message.at?.slice(0,10) ?? today;
+    interaction.update(state=>{
+      if (message.reviewFrom || !state.review) {
+        const next=addDays(date,1);
+        state.review={date,continueOn:next>today ? next : today,ids:[],waiting:[]};
+      }
+    });
     const ctx=state();
     const reasons:Record<string,string>={};
     for (const {plan} of entries) if (plan.status==='done') {
@@ -140,15 +149,28 @@ export function createReplanning(store:ControlPlaneStore, calendar:ReplanningCal
     if (unresolved() || primaryPending()) return {kind:'adjustment',text:'请先核对未决日程。'};
     return propose(handleOverlap(state(),id));
   }
-  function reviewDraft(): ReviewDraft {
-    const date=now().slice(0,10);
-    const saved:ReviewDraft|null=JSON.parse(store.getMeta('review_draft')??'null');
-    return saved?.date===date ? saved : {date,ids:[],waiting:[]};
+  // Each overlap prompt is answered once, whether by text or by its buttons.
+  function answerOverlap(runId:string,choice:'keep'|'adjust',answer:string):Reply|undefined {
+    const open=interaction.update(state=>{
+      const found=state.overlaps.find(o=>o.runId===runId);
+      state.overlaps=state.overlaps.filter(o=>o.runId!==runId);
+      return found;
+    });
+    if (!open) return;
+    const reply:Reply=choice==='keep' ? {kind:'overlap',resolved:true,text:'保留这次重叠安排。'} : overlap(open.eventId);
+    return {...reply,overlapReply:{runId,answer}};
   }
+  // Without an evening review, feedback starts a context for today. An open context survives midnight.
+  function reviewContext(): ReviewContext {
+    const date=now().slice(0,10);
+    return interaction.read().review ?? {date,continueOn:addDays(date,1),ids:[],waiting:[]};
+  }
+  // A late answer cannot schedule into a day that has already passed.
+  const continueOn=(review:ReviewContext)=>review.continueOn>now().slice(0,10) ? review.continueOn : now().slice(0,10);
   function recordProgress(progress:ProgressIntent):Reply {
     invalidate();
     const ctx=state();
-    const draft=reviewDraft();
+    const draft=reviewContext();
     const ids=[...new Set([...draft.ids,...progress.changes.map(c=>c.id!),...progress.clarifyIds??[]])];
     const all=ctx.tasks.filter(t=>ids.includes(t.id));
     const updated=all.filter(t=>progress.changes.some(c=>c.id===t.id));
@@ -159,15 +181,15 @@ export function createReplanning(store:ControlPlaneStore, calendar:ReplanningCal
     const waiting=all.filter(t=>t.progress!=='done' && (t.remainingMinutes==null ||
       progress.clarifyIds?.includes(t.id) || (draft.waiting.includes(t.id) && !updated.includes(t))));
     if (progress.question || waiting.length) {
-      store.setMeta('review_draft',JSON.stringify({date:draft.date,ids,waiting:waiting.map(t=>t.id)}));
+      interaction.update(state=>{ state.review={...draft,ids,waiting:waiting.map(t=>t.id)}; });
       const question=progress.question ?? waiting.map(t=>'「'+t.title+'」').join('、')+'还需要多少时间？';
       return {kind:'progress',text:summary+question};
     }
-    store.clearMeta('review_draft');
-    return propose(continueTomorrow(ctx,all),summary);
+    interaction.update(state=>{ state.review=null; });
+    return propose(continueTomorrow(ctx,all,continueOn(draft)),summary);
   }
 
-  function route(text:string,eventId:string,overlapRun?:string):Reply|ProgressIntent|undefined {
+  function route(text:string,eventId:string):Reply|ProgressIntent|undefined {
     const pending=unresolved();
     if (pending) {
       if (text==='查看排期'||text==='核对日历') return verify(pending.plan);
@@ -175,16 +197,14 @@ export function createReplanning(store:ControlPlaneStore, calendar:ReplanningCal
       return {kind:'adjustment',text:'上次调整的结果还未核实，请先点击“核对日历”。'};
     }
     if (primaryPending() || /^(查看排期|已核对|确认 |拒绝 )/.test(text)) return;
-    if (overlapRun && /^(?:暂时不用|帮我调整)[。！!]?$/.test(text)) {
-      const keep=text.startsWith('暂时不用');
-      const reply:Reply=keep ? {kind:'overlap',resolved:true,text:'保留这次重叠安排。'} :
-        overlap(store.getMeta('overlap:'+overlapRun)??'');
-      return {...reply,overlapReply:{runId:overlapRun,answer:text}};
+    const open=interaction.read().overlaps.at(-1);
+    if (open && /^(?:暂时不用|帮我调整)[。！!]?$/.test(text)) {
+      return answerOverlap(open.runId,text.startsWith('暂时不用') ? 'keep' : 'adjust',text);
     }
     const offered=entries.at(-1)?.plan;
     if (offered?.status==='offered') {
       if (/^(暂时不用|保持原计划|拒绝|取消|取消调整|不用了|不确认|不同意|算了)[。！!]?$/.test(text)) {
-        store.clearMeta('shift_target');
+        interaction.update(state=>{ state.shift=null; });
         return decide(offered.id,'reject');
       }
       if (/^(好|好的|同意|确认|确认调整|可以|确定|行|是)[。！!]?$/.test(text)) {
@@ -205,34 +225,36 @@ export function createReplanning(store:ControlPlaneStore, calendar:ReplanningCal
     if (/删除日程|删掉|删除.*(?:会议|任务|安排|日程)/.test(text)) {
       return {kind:'adjustment',text:'我没有删除权限。你可以打开日历中的日程，手动删除或恢复。'};
     }
-    const bound:BoundEvent|null=JSON.parse(store.getMeta('shift_target')??'null');
-    if (bound) store.clearMeta('shift_target');
+    const bound=interaction.update(state=>{
+      const value=state.shift;
+      state.shift=null;
+      return value;
+    });
     if (/不要顺延|不顺延|不用调整|保持原计划/.test(text)) {
       invalidate();
       return {kind:'adjustment',text:'已保留原安排。'};
     }
     // Preserve a planning conversation when its topic happens to contain a command word.
-    if (store.getMeta('planning_clarification') || /截止|(?:点(?:半|\d+分)?|[:：]\d\d)\s*(?:之|以)?前/.test(text)) return;
+    if (interaction.read().goal || /截止|(?:点(?:半|\d+分)?|[:：]\d\d)\s*(?:之|以)?前/.test(text)) return;
     if (/顺延|延长|延至|延到|再给我|(?<!迁)移到|挪到|改到|改期到/.test(text)) {
       const ctx=state();
       if (bound) {
-        const e=ctx.events.find(e=>e.id===bound.id);
-        if (!e || bound.date!==now().slice(0,10) || e.version!==bound.version ||
-            ctx.tasks.find(t=>t.id===e.taskId)?.version!==bound.taskVersion) {
+        const e=ctx.events.find(e=>e.id===bound.eventId);
+        if (!e || e.version!==bound.version || ctx.tasks.find(t=>t.id===e.taskId)?.version!==bound.taskVersion) {
           return propose('原日程或任务进度已变化，请重新指定要调整的日程。');
         }
       }
-      return propose(shiftDay(ctx,text,bound?.id));
+      return propose(shiftDay(ctx,text,bound?.eventId));
     }
     if (/并行(?!计算|编程|处理|算法|开发)|(?:动车|高铁|列车|火车)上|(?:乘车|散步|步行)时/.test(text)) {
       return propose(parallel(state(),text));
     }
     const tasks=calendar.tasks();
     if (!tasks.length) return;
-    const draft=reviewDraft();
+    const draft=reviewContext();
     if (/^(?:安排明天|明天续排|安排剩余工作)[。！]?$/.test(text)) {
       if (draft.waiting.length) return {kind:'progress',text:'请先确认复盘中未确定的剩余工作量。'};
-      return propose(continueTomorrow(state(),tasks));
+      return propose(continueTomorrow(state(),tasks,continueOn(draft)));
     }
     const targets=offered?.status==='offered' ? [...new Set(offered.items.map(i=>i.taskId))] : draft.waiting;
     const subject=targets.length===1 && tasks.find(t=>t.id===targets[0]);
@@ -251,7 +273,7 @@ export function createReplanning(store:ControlPlaneStore, calendar:ReplanningCal
         instant(e.start)<=clock() && instant(e.end)>=clock()-store.getHardPreferences().bufferMinutes*60000);
       if (active.length===1) {
         const {id,version}=active[0];
-        store.setMeta('shift_target',JSON.stringify({id,version,taskVersion:progress.changes[0].version,date:draft.date}));
+        interaction.update(state=>{ state.shift={eventId:id,version,taskVersion:progress.changes[0].version}; });
         return {kind:'progress',text:'「'+active[0].title+'」要从原定结束时间顺延，还是记录剩余工作？请说明顺延分钟数或新的结束时间。'};
       }
     }
@@ -262,19 +284,19 @@ export function createReplanning(store:ControlPlaneStore, calendar:ReplanningCal
   // Persist the exact versioned intent before crossing into calendar.sqlite. Retrying
   // it reuses the calendar's receipt. The resulting proposal and reply commit together.
   // The durable reply is released only after conversation.sqlite has the visible turn.
-  function receive(text:string,eventId:string,overlapRun?:string):Reply|undefined {
+  function transact<T>(fn:()=>T):T {
+    try { return store.atomic(fn); }
+    catch (error) {
+      entries=JSON.parse(store.getMeta('adjustments')??'[]');
+      throw error;
+    }
+  }
+  function receive(text:string,eventId:string):Reply|undefined {
     const key=turnKey(eventId);
-    const transact=<T>(fn:()=>T) => {
-      try { return store.atomic(fn); }
-      catch (error) {
-        entries=JSON.parse(store.getMeta('adjustments')??'[]');
-        throw error;
-      }
-    };
     const saved:Turn|null=JSON.parse(store.getMeta(key)??'null');
     if (saved && saved.text!==text) throw new CalendarError('同一消息编号不能用于不同内容');
     const result=saved?.result ?? transact(()=>{
-      const value=route(text,eventId,overlapRun);
+      const value=route(text,eventId);
       if (value) store.setMeta(key,JSON.stringify({text,result:value}));
       return value;
     });
@@ -286,6 +308,22 @@ export function createReplanning(store:ControlPlaneStore, calendar:ReplanningCal
       return reply;
     });
   }
-  return {receive,review,overlap,decide,unresolved,plans:()=>entries.map(entry=>entry.plan),
+  // A button answer is stored like a turn, so a retry after a crash replays the same reply.
+  function resolveOverlap(runId:string,choice:'keep'|'adjust'):Reply|undefined {
+    const key=turnKey('overlap:'+runId);
+    const saved:Turn|null=JSON.parse(store.getMeta(key)??'null');
+    if (saved) return saved.result as Reply;
+    return transact(()=>{
+      const reply=answerOverlap(runId,choice,choice==='keep' ? '暂时不用，保留这次重叠安排。' : '请帮我调整。');
+      if (reply) store.setMeta(key,JSON.stringify({text:choice,result:reply}));
+      return reply;
+    });
+  }
+  return {receive,review,decide,unresolved,resolveOverlap,plans:()=>entries.map(entry=>entry.plan),
+    noticeOverlap:(runId:string,eventId:string)=>interaction.update(state=>{ state.overlaps.push({runId,eventId}); }),
+    // A prompt committed here but never shown in the conversation cannot be answered.
+    keepOverlaps:(shown:(runId:string)=>boolean)=>interaction.update(state=>{
+      state.overlaps=state.overlaps.filter(o=>shown(o.runId));
+    }),
     delivered:(eventId:string)=>store.clearMeta(turnKey(eventId))};
 }

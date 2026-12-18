@@ -100,6 +100,34 @@ test('C-06: a follow-up retains the first remaining task across restart',async()
   expect(result.adjustments[0].items.map(i=>i.taskId)).toEqual(first.tasks.map(t=>t.id));
 });
 
+async function reviewAtTen() {
+  const env=await day();
+  await env.add('接口联调','10:00','10:30',{newTask:'接口联调'});
+  await env.add('整理脚本','11:00','11:30',{newTask:'整理脚本'});
+  await env.send(env.path+'/review',{time:'22:00'},'PATCH');
+  await env.advance(at('22:00'));
+  return env;
+}
+
+test('REVIEW-02: a review follow-up answered after midnight keeps its task and continues on the reviewed next day',async()=>{
+  const {advance,say}=await reviewAtTen();
+  const first=await say('联调实际 60 分钟，异常处理还要半小时。脚本没开始');
+  expect(first.messages.at(-1)?.text).toContain('还需要多少时间');
+  await advance('2026-12-16T00:10:00+08:00');
+  const items=(await say('还要 30 分钟')).adjustments.at(-1)?.items ?? [];
+  expect(items.map(i=>i.taskId).sort()).toEqual(first.tasks.map(t=>t.id).sort());
+  expect(items.every(i=>i.start.startsWith('2026-12-16'))).toBe(true);
+});
+
+test('PLAN-01: progress reported after midnight for an evening review continues on the reviewed next day',async()=>{
+  const {advance,say}=await reviewAtTen();
+  await advance('2026-12-16T00:10:00+08:00');
+  const result=await say('联调实际 60 分钟，异常处理还要半小时。脚本完成了');
+  expect(result.adjustments.at(-1)?.items).toEqual([expect.objectContaining({
+    title:'接口联调 · 异常处理', start:expect.stringMatching(/^2026-12-16T/),
+  })]);
+});
+
 test.each(['周五 18:00 前完成分布式并行计算作业','明天 18:00 前把旧数据迁移到新库'])('C-09: %s goes to planning',async text=>{
   const {say}=await day();
   expect((await say(text)).status).toBe('offered');

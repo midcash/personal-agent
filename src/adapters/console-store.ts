@@ -58,11 +58,6 @@ export function openJournal(dir: string) {
         throw error;
       }
     },
-    pendingOverlap() {
-      const row=db.prepare(`SELECT id FROM exchanges WHERE visible=1 AND json_extract(message,'$.kind')='overlap'
-        AND coalesce(json_extract(message,'$.resolved'),0)=0 ORDER BY seq DESC LIMIT 1`).get();
-      return row && String(row.id);
-    },
     contains: (id:string) => !!db.prepare('SELECT 1 FROM exchanges WHERE id=?').get(id),
     seen: (eventId: string) => !!db.prepare('SELECT 1 FROM exchanges WHERE inbound=?').get(eventId),
     messages: () => db.prepare('SELECT message FROM exchanges WHERE visible=1 ORDER BY seq').all()
