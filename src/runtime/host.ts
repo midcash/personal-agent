@@ -103,7 +103,7 @@ function acquireExclusiveHostLock(lockPath: string): DatabaseSync {
   } catch (error) {
     lockDb.close();
     if (error instanceof Error && 'errcode' in error && (error.errcode === 5 || error.errcode === 6)) {
-      throw new Error('Store is already in use: ' + error.message);
+      throw new Error('Store is already in use: ' + error.message, {cause: error});
     }
     throw error;
   }
@@ -221,6 +221,7 @@ export async function startChronoMindHost(
     try {
       await release();
     } catch (cleanupError) {
+      // eslint-disable-next-line preserve-caught-error -- The startup failure is the cause; the cleanup failure stays in the aggregate.
       throw new AggregateError([error, cleanupError], 'Host startup failed: ' + String(error), {cause: error});
     }
     throw error;

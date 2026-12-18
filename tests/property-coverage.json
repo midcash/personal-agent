@@ -1,0 +1,59 @@
+{
+  "modules": {
+    "src/core/calendar-time.ts": {
+      "property": ["nowInDefaultZone", "instant", "range", "zonedClock", "addDays", "resolveWhen"],
+      "exempt": {
+        "DEFAULT_TIME_ZONE": "固定时区常量。",
+        "currentTimeMs": "只读取真实时钟。依赖时刻的规则都接受时间参数，并在属性测试中固定。"
+      }
+    },
+    "src/core/documents.ts": {
+      "exempt": {
+        "SessionAlarms": "Harness 文档声明，没有独立规则。",
+        "ConversationMeta": "Harness 文档声明，没有独立规则。",
+        "ModelChanged": "Harness 日志条目声明，没有独立规则。",
+        "AlarmFired": "Harness 日志条目声明，没有独立规则。"
+      }
+    },
+    "src/core/env.ts": {
+      "property": ["parseHostOptions", "loadEnv"],
+      "exempt": {
+        "ALLOWED_ENV_KEYS": "允许键常量，由 loadEnv 的属性测试检查其约束。",
+        "feishuConfig": "飞书可选扩展的配置映射，由飞书离线回归覆盖。",
+        "HostModeSchema": "结构声明，经 parseHostOptions 的属性测试覆盖。",
+        "HostOptionsSchema": "结构声明，经 parseHostOptions 的属性测试覆盖。"
+      }
+    },
+    "src/core/planning-preferences.ts": {
+      "property": ["PlanConstraints"],
+      "deferred": {
+        "deadlineClocks": "PR A 中文时刻正则。按拍板 2 本轮不改，PR B 受限模型抽取稳定后再决定是否统一。",
+        "reviewPreferences": "PR A 偏好正则复核。按拍板 2 本轮不改，PR B 受限模型抽取稳定后再决定是否统一。"
+      }
+    },
+    "src/core/planning.ts": {
+      "property": ["needsClarification", "planPreferences"],
+      "exempt": {
+        "IntentSchema": "模型输出结构声明。数值约束复用已属性测试的 PlanConstraints。"
+      },
+      "deferred": {
+        "reviewGoal": "依赖中文日期与偏好正则。按拍板 2 与 PR B 的受限模型抽取一起处理。",
+        "resolveDeadline": "确定性截止时间计算，纳入 PR B 确定性底座属性测试审计。",
+        "revisedDeadline": "确定性截止时间修订，纳入 PR B 确定性底座属性测试审计。",
+        "planWindow": "确定性排期窗口，纳入 PR B 确定性底座属性测试审计。",
+        "schedule": "确定性排期，纳入 PR B 确定性底座属性测试审计。",
+        "stillFits": "确定性写前复核，纳入 PR B 确定性底座属性测试审计。"
+      }
+    },
+    "src/core/schemas.ts": {
+      "property": ["TimeWindowSchema", "HardPreferencesSchema"],
+      "exempt": {
+        "DEFAULT_HARD_PREFERENCES": "默认值常量，加载时经 HardPreferencesSchema 校验。",
+        "SoftStyleMemorySchema": "结构声明，没有数值或时间窗口规则。",
+        "PreferenceProposalSchema": "结构声明，没有数值或时间窗口规则。",
+        "CalendarEventSchema": "结构声明。起止时间规则委托给已属性测试的 range。",
+        "SearchHitSchema": "结构声明，没有数值或时间窗口规则。"
+      }
+    }
+  }
+}

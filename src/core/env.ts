@@ -62,7 +62,7 @@ export function parseHostOptions(argv: readonly string[] = process.argv.slice(2)
       error.code === 'ERR_PARSE_ARGS_INVALID_OPTION_VALUE' &&
       error.message.startsWith("Option '--port' argument is ambiguous.")
     ) {
-      throw new Error('Invalid port');
+      throw new Error('Invalid port', {cause: error});
     }
     throw error;
   }

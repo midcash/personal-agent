@@ -1,4 +1,4 @@
-import {useEffect, useRef, useState, type CSSProperties} from 'react';
+import {useEffect, useEffectEvent, useRef, useState, type CSSProperties} from 'react';
 import {createRoot} from 'react-dom/client';
 import {ArrowUp, Box, ChevronDown, ChevronRight, Clock, PanelLeft, PanelRight, Plus, Settings, Sparkles} from 'lucide-react';
 import type {ModelMode, Proposal, SessionState, Summary} from '../core/console-contracts.ts';
@@ -42,7 +42,7 @@ function ProposalCard({plan, busy, mutate, focus}: {
   }
   if (plan.status==='invalid') return <details className="history">
     <summary>提案 v{plan.version} · 已失效</summary>
-    {plan.slots.map(t=><div key={t.start}>{short(t.start)} {hm(t.start)}　{t.title}</div>)}</details>;
+    {plan.slots.map(t=><div key={t.start}>{short(t.start)} {hm(t.start)}{'\u3000'}{t.title}</div>)}</details>;
   const waiting = plan.status==='offered';
   return <section className="proposal">
     <details className="plan-detail">
@@ -56,7 +56,7 @@ function ProposalCard({plan, busy, mutate, focus}: {
     </details>
     {plan.slots.map(t=><button key={t.start} onClick={()=>focus({start:t.start,title:t.title})}
       title={short(t.start)+' '+t.title+' → '+t.output} className={'task '+(t.conflict?'red':t.status==='verified'?'blue':waiting?'green':t.status==='pending'?'yellow':'grey')}>
-      <span className="cut">{t.title}</span><time>{weekday(t.start)}　{hm(t.start)} – {hm(t.end)}</time>
+      <span className="cut">{t.title}</span><time>{weekday(t.start)}{'\u3000'}{hm(t.start)} – {hm(t.end)}</time>
     </button>)}
     <footer className="row"><small>{waiting?'仅预览，尚未写入':status[plan.status]}</small>
       {waiting && <><button disabled={busy} className="action outline" onClick={()=>decide('reject')}>拒绝</button>
@@ -73,8 +73,9 @@ function App() {
   const [drafts,setDrafts] = useState<Record<string,string>>({});
   const [settings,setSettings] = useState(false);
   const [error,setError] = useState('');
-  const [busy,setBusy] = useState(false);
-  const locked = useRef(false);
+  // The workbench opens a session on mount. Start busy so the first frame never shows the failure page.
+  const [busy,setBusy] = useState(true);
+  const locked = useRef(true);
   const [railHidden,setRailHidden] = useState(localStorage.getItem('rail')==='closed');
   const [drawerClosed,setDrawerClosed] = useState(true);
   const [screen,setScreen] = useState({width:innerWidth,height:innerHeight});
@@ -107,6 +108,10 @@ function App() {
     if (locked.current) return;
     locked.current=true;
     setError(''); setBusy(true);
+    return settle(task);
+  }
+  // Run a task that already holds the lock, then release it.
+  async function settle(task: ()=>Promise<SessionState>) {
     try {
       const value = await task();
       accept(value);
@@ -124,13 +129,15 @@ function App() {
       setOther(false);setFocus(null);
     }
   }
+  // The initial state already holds the lock for this first load.
+  const openInitial = useEffectEvent(()=>settle(async()=>{
+    const [items,config] = await Promise.all([request<Summary[]>('/sessions'),request<{real:boolean}>('/models')]);
+    setReal(config.real);setList(items);
+    const id = items.find(s=>s.id===sessionStorage.getItem('session'))?.id ?? items[0]?.id;
+    return id?request('/sessions/'+id):request('/sessions',{model:'mock',scenario:'CAL-01'});
+  }));
   useEffect(()=>{
-    void transact(async()=>{
-      const [items,config] = await Promise.all([request<Summary[]>('/sessions'),request<{real:boolean}>('/models')]);
-      setReal(config.real);setList(items);
-      const id = items.find(s=>s.id===sessionStorage.getItem('session'))?.id ?? items[0]?.id;
-      return id?request('/sessions/'+id):request('/sessions',{model:'mock',scenario:'CAL-01'});
-    });
+    void openInitial();
     const resize = ()=>{
       setScreen({width:innerWidth,height:innerHeight});
       if(innerWidth>980)setDrawerClosed(true);

@@ -1,4 +1,4 @@
-import {useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent} from 'react';
+import {useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent, type RefObject} from 'react';
 import {ChevronLeft, ChevronRight, Plus, X} from 'lucide-react';
 import type {SessionState} from '../core/console-contracts.ts';
 import {request, dateOf, hm, short, weekday, type Mutate} from './api.ts';
@@ -79,6 +79,15 @@ function Meeting({initial, busy, mutate, close}: Pick<PaneProps,'mutate'|'busy'>
   </dialog>;
 }
 
+// The server computes the visible dates. Only the newest request may update the view.
+function fetchDays(ticket: RefObject<number>, anchor: string, count: number, offset: number,
+  show: (days: string[]) => void, fail: () => void) {
+  const token = ++ticket.current;
+  request<string[]>('/days?anchor='+anchor+'&count='+count+'&offset='+offset).then(
+    days => {if (token === ticket.current) show(days)},
+    () => {if (token === ticket.current) fail()});
+}
+
 export function Calendar({state,mutate,busy,focus}: PaneProps) {
   const today = dateOf(state.now);
   const [anchor,setAnchor] = useState(today);
@@ -104,24 +113,24 @@ export function Calendar({state,mutate,busy,focus}: PaneProps) {
     observer.observe(hours.current!);
     return ()=>observer.disconnect();
   },[]);
-  async function load(date: string, offset = 0) {
-    const token = ++ticket.current;
-    try {
-      const result = await request<string[]>('/days?anchor='+date+'&count='+count+'&offset='+offset);
-      if (token === ticket.current) {
-        if (offset) setAnchor(result[0]);
-        setWeek(result);
-        setError('');
-      }
-    } catch {if (token===ticket.current) setError('无法加载日历')}
+  // Follow a new business date, then an outside focus, while rendering instead of in effects.
+  const [day,setDay] = useState(today);
+  if (day !== today) {
+    setDay(today);
+    setAnchor(today);
+    select('');
   }
-  useEffect(()=>{void load(anchor)},[anchor,count]);
-  useEffect(()=>{setAnchor(today);select('')},[today]);
+  const [target,setTarget] = useState<Focus | null>(null);
+  if (target !== focus) {
+    setTarget(focus);
+    if (focus) {
+      setAnchor(dateOf(focus.start));
+      select(items.find(t=>t.start===focus.start && t.title===focus.title)?.id ?? '');
+    }
+  }
   useEffect(()=>{
-    if (!focus) return;
-    setAnchor(dateOf(focus.start));
-    select(items.find(t=>t.start===focus.start && t.title===focus.title)?.id ?? '');
-  },[focus]);
+    fetchDays(ticket,anchor,count,0,days=>{setWeek(days);setError('')},()=>setError('无法加载日历'));
+  },[anchor,count]);
   useEffect(()=>{
     if (!hours.current) return;
     const pos = focus && week.includes(dateOf(focus.start)) ? minutes(focus.start)/60-1.5 : 7.72;
@@ -129,7 +138,8 @@ export function Calendar({state,mutate,busy,focus}: PaneProps) {
   },[unit,week,focus]);
   function move(offset: number) {
     select('');
-    void load(anchor,offset);
+    fetchDays(ticket,anchor,count,offset,days=>{setAnchor(days[0]);setWeek(days);setError('')},
+      ()=>setError('无法加载日历'));
   }
   function add() {
     const example = items.find(e=>e.id===selected && e.color==='green') ??
