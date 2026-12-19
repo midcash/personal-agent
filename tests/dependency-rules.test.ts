@@ -45,7 +45,9 @@ describe('architecture dependency rules (dependency-cruiser)', {timeout: 60_000}
     const {status, violations} = cruise({
       'src/core/rules.ts': "import {read} from '../adapters/store.ts';\nexport const ok = () => read();\n",
       'src/adapters/store.ts': "import {reply} from '../control-plane/session.ts';\nexport const read = () => reply();\n",
-      'src/control-plane/session.ts': "import {view} from '../web/main.tsx';\nexport const reply = () => ({text: view({text: 'x'})});\n",
+      'src/control-plane/session.ts':
+        "import '../runtime/console-server.ts';\nimport {view} from '../web/main.tsx';\n" +
+        "export const reply = () => ({text: view({text: 'x'})});\n",
       'src/web/main.tsx':
         "import fs from 'node:fs';\nimport {ok} from '../core/rules.ts';\nexport const view = () => String(Boolean(fs) && ok());\n",
     });
@@ -53,6 +55,7 @@ describe('architecture dependency rules (dependency-cruiser)', {timeout: 60_000}
     expect(violations).toEqual(expect.arrayContaining([
       ['layer-l0-core-no-upward-import', 'src/core/rules.ts', 'src/adapters/store.ts'],
       ['layer-l1-adapters-no-upward-import', 'src/adapters/store.ts', 'src/control-plane/session.ts'],
+      ['layer-l2-control-plane-no-upward-import', 'src/control-plane/session.ts', 'src/runtime/console-server.ts'],
       ['server-no-web-import', 'src/control-plane/session.ts', 'src/web/main.tsx'],
       ['web-only-imports-contracts', 'src/web/main.tsx', 'src/core/rules.ts'],
       ['web-no-node-builtins', 'src/web/main.tsx', 'fs'],

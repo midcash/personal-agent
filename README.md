@@ -36,7 +36,7 @@ npm.cmd start -- --data $data --now-file 2026-12-14T15:30:00+08:00
 在本地 `.env` 配置 `DEEPSEEK_API_KEY`（参考 [.env.example](.env.example)，已有环境变量优先）。真实模型检查均使用全新临时目录，不纳入默认 `npm.cmd run check`：
 
 - `npm.cmd run start:deepseek -- --data <临时目录>`：验证真实模式启动与配置校验。
-- `npm.cmd run check:real`：快、强两档各发 1 次有界短请求（最多 64 输出 token，30 秒超时，无重试）。
+- `npm.cmd run check:real`：按去重后的快、强模型 ID 各发 1 次有界短请求（最多 2 次，每次最多 64 输出 token，30 秒超时，无重试）。
 - `npm.cmd run check:planning-real`：两轮合成规划请求（最多 900 输出 token），校验确认前零写入与确认后回读一致。
 
 ## 可选 OTLP 追踪
