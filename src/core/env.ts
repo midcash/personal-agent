@@ -11,11 +11,6 @@ export const ALLOWED_ENV_KEYS = new Set([
   'OTEL_EXPORTER_OTLP_ENDPOINT',
   'LANGFUSE_SECRET_KEY',
   'LANGFUSE_PROJECT_ID',
-  'FEISHU_APP_ID',
-  'FEISHU_APP_SECRET',
-  'FEISHU_OWNER_OPEN_ID',
-  'FEISHU_CALENDAR_ID',
-  'FEISHU_STUDY_CALENDAR_ID',
 ]);
 
 const HostModeSchema = z.enum(['offline', 'deepseek'], {error: 'mode must be offline or deepseek'});

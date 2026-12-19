@@ -18,7 +18,6 @@ const PROJECT: Record<string, string> = {
     scripts: {
       start: 'node src/runtime/server.ts',
       'start:console': 'node src/runtime/console-server.ts',
-      'start:feishu': 'node src/runtime/feishu-server.ts',
     },
     dependencies: {zod: '^4.0.0'},
     devDependencies: {vitest: '^5.0.0'},
@@ -27,8 +26,6 @@ const PROJECT: Record<string, string> = {
   'src/runtime/server.ts': "import {plan} from '../core/plan.ts';\nconsole.log(plan());\n",
   'src/runtime/console-server.ts': "import {routes} from './console/routes.ts';\nconsole.log(routes);\n",
   'src/runtime/console/routes.ts': "export const routes = ['/api'];\n",
-  'src/runtime/feishu-server.ts': "import {connect} from '../adapters/feishu.ts';\nconnect();\n",
-  'src/adapters/feishu.ts': 'export function connect() { return true; }\n',
   'src/web/main.tsx': "import {label} from './label.ts';\nconsole.log(label);\n",
   'src/web/label.ts': "export const label = 'web';\n",
   'src/core/plan.ts': "import {z} from 'zod';\nexport const plan = () => z.string().parse('ok');\n",
@@ -62,7 +59,7 @@ describe('dead-code gate (knip)', {timeout: 60_000}, () => {
     const {entry: _entry, ...rest} = JSON.parse(CONFIG);
     const {status, output} = knip(project({'knip.json': JSON.stringify(rest)}), PRODUCTION_RUN);
     expect(status).toBe(1);
-    for (const file of ['src/runtime/console-server.ts', 'src/runtime/feishu-server.ts', 'src/web/main.tsx']) {
+    for (const file of ['src/runtime/console-server.ts', 'src/web/main.tsx']) {
       expect(output).toContain(file);
     }
   });

@@ -7,21 +7,18 @@ import {describe, expect, onTestFinished, test} from 'vitest';
 const ROOT = path.resolve(import.meta.dirname, '..');
 const DEPCRUISE = path.join(ROOT, 'node_modules', 'dependency-cruiser', 'bin', 'dependency-cruiser.mjs');
 
-// A miniature of the channel layout checked by the real rules. The SDK is a local stub. Nothing is installed.
+// A miniature of the layered architecture checked by the real rules. Nothing is installed.
 const PROJECT: Record<string, string> = {
   '.dependency-cruiser.mjs': fs.readFileSync(path.join(ROOT, '.dependency-cruiser.mjs'), 'utf8'),
   'tsconfig.json': JSON.stringify({compilerOptions: {module: 'nodenext', allowImportingTsExtensions: true, noEmit: true}}),
-  'node_modules/@larksuiteoapi/node-sdk/package.json': JSON.stringify({name: '@larksuiteoapi/node-sdk', main: 'index.js'}),
-  'node_modules/@larksuiteoapi/node-sdk/index.js': 'exports.Client = class {};\n',
-  'src/core/planning-channel.ts': "export type PlanningReply = {kind: 'text'; text: string};\n",
-  'src/control-plane/planning-session.ts':
-    "import type {PlanningReply} from '../core/planning-channel.ts';\nexport const respond = (text: string): PlanningReply => ({kind: 'text', text});\n",
-  'src/adapters/feishu.ts':
-    "import {Client} from '@larksuiteoapi/node-sdk';\nimport type {PlanningReply} from '../core/planning-channel.ts';\n" +
-    'export const send = (reply: PlanningReply) => [new Client(), reply];\n',
-  'src/runtime/feishu-server.ts':
-    "import {send} from '../adapters/feishu.ts';\nimport {respond} from '../control-plane/planning-session.ts';\nsend(respond('ok'));\n",
-  'src/runtime/console/sessions.ts': "import {respond} from '../../control-plane/planning-session.ts';\nrespond('ok');\n",
+  'src/core/console-contracts.ts': "export type Reply = {text: string};\n",
+  'src/core/rules.ts': "export const ok = () => true;\n",
+  'src/adapters/store.ts': "import {ok} from '../core/rules.ts';\nexport const read = () => ok();\n",
+  'src/control-plane/session.ts':
+    "import {read} from '../adapters/store.ts';\nimport type {Reply} from '../core/console-contracts.ts';\n" +
+    'export const reply = (): Reply => ({text: String(read())});\n',
+  'src/runtime/console-server.ts': "import {reply} from '../control-plane/session.ts';\nconsole.log(reply());\n",
+  'src/web/main.tsx': "import type {Reply} from '../core/console-contracts.ts';\nexport const view = (r: Reply) => r.text;\n",
 };
 
 function cruise(changes: Record<string, string> = {}) {
@@ -35,45 +32,33 @@ function cruise(changes: Record<string, string> = {}) {
   const result = spawnSync(process.execPath, [DEPCRUISE, '--config', '.dependency-cruiser.mjs', 'src'], {cwd: dir, encoding: 'utf8'});
   if (result.error) throw result.error;
   const violations = [...result.stdout.matchAll(/^\s*error (\S+): (\S+) → (\S+)$/gm)]
-    .map(([, rule, from, to]) => [rule, from, to.replace(/^.*node_modules\//, '')]);
+    .map(([, rule, from, to]) => [rule, from, to]);
   return {status: result.status, violations};
 }
 
-describe('channel dependency rules (dependency-cruiser)', {timeout: 60_000}, () => {
-  test('pass when only the Feishu entry wires the adapter and only the adapter imports the SDK', () => {
+describe('architecture dependency rules (dependency-cruiser)', {timeout: 60_000}, () => {
+  test('pass when layers flow strictly downward and web imports only console contracts', () => {
     expect(cruise()).toEqual({status: 0, violations: []});
   });
 
-  test('block the control plane, Console, core and other adapters from reaching Feishu, type-only imports included', () => {
-    const adapter = 'feishu-adapter-only-from-feishu-entry';
-    const sdk = 'feishu-sdk-only-in-feishu-adapter';
+  test('block upward layer imports, server-to-web imports, and unauthorized web imports', () => {
     const {status, violations} = cruise({
-      'src/control-plane/planning-session.ts': "import {send} from '../adapters/feishu.ts';\nexport const respond = send;\n",
-      'src/runtime/console/sessions.ts': "import type {send} from '../../adapters/feishu.ts';\nexport type Send = typeof send;\n",
-      'src/runtime/console/routes.ts': "import {Client} from '@larksuiteoapi/node-sdk';\nexport const client = new Client();\n",
-      'src/core/ports.ts': "import type {Client} from '@larksuiteoapi/node-sdk';\nexport type Channel = Client;\n",
-      'src/adapters/console-calendar.ts': "import {send} from './feishu.ts';\nexport const calendar = send;\n",
-      'src/runtime/feishu-server.ts': "import {Client} from '@larksuiteoapi/node-sdk';\nimport {send} from '../adapters/feishu.ts';\nsend(new Client());\n",
+      'src/core/rules.ts': "import {read} from '../adapters/store.ts';\nexport const ok = () => read();\n",
+      'src/adapters/store.ts': "import {reply} from '../control-plane/session.ts';\nexport const read = () => reply();\n",
+      'src/control-plane/session.ts':
+        "import '../runtime/console-server.ts';\nimport {view} from '../web/main.tsx';\n" +
+        "export const reply = () => ({text: view({text: 'x'})});\n",
+      'src/web/main.tsx':
+        "import fs from 'node:fs';\nimport {ok} from '../core/rules.ts';\nexport const view = () => String(Boolean(fs) && ok());\n",
     });
     expect(status).not.toBe(0);
     expect(violations).toEqual(expect.arrayContaining([
-      [adapter, 'src/control-plane/planning-session.ts', 'src/adapters/feishu.ts'],
-      [adapter, 'src/runtime/console/sessions.ts', 'src/adapters/feishu.ts'],
-      [adapter, 'src/adapters/console-calendar.ts', 'src/adapters/feishu.ts'],
-      [sdk, 'src/runtime/console/routes.ts', '@larksuiteoapi/node-sdk/index.js'],
-      [sdk, 'src/core/ports.ts', '@larksuiteoapi/node-sdk/index.js'],
-      [sdk, 'src/runtime/feishu-server.ts', '@larksuiteoapi/node-sdk/index.js'],
+      ['layer-l0-core-no-upward-import', 'src/core/rules.ts', 'src/adapters/store.ts'],
+      ['layer-l1-adapters-no-upward-import', 'src/adapters/store.ts', 'src/control-plane/session.ts'],
+      ['layer-l2-control-plane-no-upward-import', 'src/control-plane/session.ts', 'src/runtime/console-server.ts'],
+      ['server-no-web-import', 'src/control-plane/session.ts', 'src/web/main.tsx'],
+      ['web-only-imports-contracts', 'src/web/main.tsx', 'src/core/rules.ts'],
+      ['web-no-node-builtins', 'src/web/main.tsx', 'fs'],
     ]));
-    expect(violations).toHaveLength(6);
-  });
-
-  test('block the SDK even when the package cannot be resolved', () => {
-    const {status, violations} = cruise({
-      'node_modules/@larksuiteoapi/node-sdk/package.json': '{}',
-      'node_modules/@larksuiteoapi/node-sdk/index.js': '',
-      'src/runtime/console/routes.ts': "import {WSClient} from '@larksuiteoapi/node-sdk/missing';\nexport const ws = WSClient;\n",
-    });
-    expect(status).not.toBe(0);
-    expect(violations).toContainEqual(['feishu-sdk-only-in-feishu-adapter', 'src/runtime/console/routes.ts', '@larksuiteoapi/node-sdk/missing']);
   });
 });
