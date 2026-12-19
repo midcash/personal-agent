@@ -45,7 +45,12 @@ export default defineConfig([
   },
   {
     files: ['src/**/*.ts'],
-    ignores: ['src/adapters/sqlite-store.ts', 'src/runtime/host.ts'],
+    ignores: [
+      'src/adapters/sqlite-store.ts',
+      'src/adapters/local-calendar.ts',
+      'src/adapters/console-store.ts',
+      'src/runtime/host.ts',
+    ],
     rules: {
       'no-restricted-imports': [
         'error',
@@ -54,7 +59,7 @@ export default defineConfig([
             {
               name: 'node:sqlite',
               message:
-                'Direct node:sqlite imports are restricted to src/adapters/sqlite-store.ts and src/runtime/host.ts.',
+                'Direct node:sqlite imports are restricted to SQLite adapters and src/runtime/host.ts.',
             },
           ],
         },

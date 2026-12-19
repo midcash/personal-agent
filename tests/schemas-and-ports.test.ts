@@ -8,7 +8,7 @@ import {
   HardPreferencesSchema,
   SoftStyleMemorySchema,
 } from '../src/core/schemas.ts';
-import {MemoryCalendar} from '../src/adapters/memory-calendar.ts';
+import {MemoryCalendar} from './memory-calendar.ts';
 
 describe('core zod schemas', () => {
   test('requires the payload associated with each kind of planning input', () => {

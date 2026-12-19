@@ -119,7 +119,9 @@ function DeveloperTools(props:Props) {
 export function Preferences(props:Props) {
   const {theme,setTheme,back,defaultModel,setDefault,real} = props;
   const [tab,choose]=useState('外观');
-  const pages = {'外观':Sun,'排期偏好':SlidersHorizontal,'模型与数据':Database,'开发者工具':Wrench};
+  const pages = props.state.mode === 'dev'
+    ? {'外观':Sun,'排期偏好':SlidersHorizontal,'模型与数据':Database,'开发者工具':Wrench}
+    : {'外观':Sun,'排期偏好':SlidersHorizontal,'模型与数据':Database};
   const [font,setFont]=useState(localStorage.getItem('font')||'14');
   const [days,setDays]=useState(localStorage.getItem('calendarDays')||'0');
   return <section id="settings">
@@ -134,9 +136,11 @@ export function Preferences(props:Props) {
             <select value={defaultModel} aria-label="新会话默认模型" onChange={e=>setDefault(e.target.value as ModelMode)}>
               <option value="mock">Mock</option><option value="flash" disabled={!real}>DeepSeek Flash</option>
               <option value="pro" disabled={!real}>DeepSeek Pro</option></select></div>
-          <div className="setting-row"><Database/><div><b>测试数据</b>
-            <small>会话使用独立临时目录和内存日历。页面刷新保留，服务结束后不恢复。</small></div>
-            <button className="action outline warn" disabled={props.busy} onClick={props.reset}>重置当前环境</button></div>
+          <div className="setting-row"><Database/><div><b>本地持久化数据</b>
+            <small>{props.state.mode==='personal'
+              ?'个人会话、偏好与本地 SQLite 日历保存在本机目录，重启服务后自动恢复。'
+              :'开发模式数据与个人目录物理隔离，支持跨重启恢复和单会话重置。'}</small></div>
+            {props.state.mode==='dev' && <button className="action outline warn" disabled={props.busy} onClick={props.reset}>重置当前环境</button>}</div>
         </>:<><p>仅在当前浏览器中生效</p>
       <h2 className="section">配色方案</h2><div className="choices">
         {[['auto','跟随系统'],['light','浅色'],['dark','深色']].map(([key,label])=>

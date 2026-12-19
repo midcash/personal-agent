@@ -11,7 +11,7 @@ npm.cmd ci --ignore-scripts --no-audit --no-fund
 npm.cmd run dev:console
 ```
 
-打开 [Console](http://127.0.0.1:8765/) 即可体验。也可用 `npm.cmd run build:console` 构建前端，再用 `npm.cmd run start:console -- --port 8766` 启动不含诊断接口的本地服务（仅监听回环地址）。
+打开 [Console](http://127.0.0.1:8765/) 即可体验。也可用 `npm.cmd run build:console` 构建前端，再用 `npm.cmd run start:console -- --port 8766` 启动个人模式本地服务（仅监听回环地址）。两种模式均支持 `--data <目录>`，默认分别持久化在 `.chronomind/console/personal` 与 `.chronomind/console/dev` 中物理隔离。
 
 开发模式下提供只读诊断端点（含会话数据，勿公开转发）：
 

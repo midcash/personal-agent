@@ -1,5 +1,18 @@
 {
   "modules": {
+    "src/core/calendar.ts": {
+      "property": [
+        "intervalsOverlap",
+        "findOverlappingEvents",
+        "canAgentMutateEvent",
+        "validateSameDayInterval"
+      ],
+      "exempt": {
+        "CalendarDomainError": "错误类型声明，没有独立规则。",
+        "CalendarUpdateApprovalSchema": "确认凭证结构声明，时间戳规则委托给已属性测试的 instant。",
+        "LocalCalendarEventSchema": "结构声明。起止时间规则委托给已属性测试的 range。"
+      }
+    },
     "src/core/calendar-time.ts": {
       "property": ["nowInDefaultZone", "instant", "range", "zonedClock", "addDays", "resolveWhen"],
       "exempt": {

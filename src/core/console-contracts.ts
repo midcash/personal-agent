@@ -1,13 +1,21 @@
+import type {LocalCalendarEvent} from './calendar.ts';
 import type {Plan, Slot} from './planning.ts';
 import type {PlanningDecision} from './planning-channel.ts';
 import type {CalendarEvent, HardPreferences} from './schemas.ts';
 
+export type ConsoleMode = 'personal' | 'dev';
 export type ModelMode = 'mock' | 'flash' | 'pro';
 export type Fault = 'none' | 'reject' | 'lost' | 'lost-read';
+export type LocalEvent = LocalCalendarEvent;
 export type Proposal = Omit<Plan, 'base' | 'slots'> & {
   slots: (Omit<Slot, 'key'> & {conflict: boolean})[];
 };
-export type Agenda = {primary: CalendarEvent[]; study: CalendarEvent[]};
+export type Agenda = {
+  events: LocalEvent[];
+  deleted: LocalEvent[];
+  primary: CalendarEvent[];
+  study: CalendarEvent[];
+};
 export type Summary = {
   id: string; title: string; model: ModelMode; updated: string;
   status?: Plan['status'];
@@ -18,6 +26,7 @@ export type Exchange = {
   elapsedMs: number; writes: number; verified: number; model?: string; outcome: string;
 };
 export type SessionState = Summary & {
+  mode: ConsoleMode;
   scenario?: string;
   fault: Fault;
   now: string;
@@ -26,5 +35,7 @@ export type SessionState = Summary & {
   preferences: HardPreferences;
   soft: string[];
   calendar: Agenda;
+  overlaps?: string[];
+  modelError?: string;
 };
 export type Decision = PlanningDecision;

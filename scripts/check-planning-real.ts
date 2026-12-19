@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {loadEnv} from '../src/core/env.ts';
-import {MemoryCalendar} from '../src/adapters/memory-calendar.ts';
+import {openLocalCalendar} from '../src/adapters/local-calendar.ts';
 import {createPlanningSession} from '../src/control-plane/planning-session.ts';
 import type {PlanningReply} from '../src/core/planning-channel.ts';
 import {startChronoMindHost} from '../src/runtime/host.ts';
@@ -16,7 +16,9 @@ try {
   const host = await startChronoMindHost({mode: 'deepseek', port: 0, data, nowFile},
     {modelOptions: {boundedPlanning: true}, telemetryMode: 'memory'});
   try {
-    const calendar = new MemoryCalendar();
+    const localCalendar = openLocalCalendar(path.join(data, 'calendar.sqlite'), {now: host.now});
+    const calendar = localCalendar.asPlanningPort();
+    try {
     const replies: PlanningReply[] = [];
     const session = createPlanningSession({...host, calendar, owner: 'fixture', respond: async reply => replies.push(reply)});
     const send = (eventId: string, text: string) => session.receive({kind: 'text', senderId: 'fixture', eventId, text});
@@ -43,7 +45,10 @@ try {
     assert.equal((await events()).length, 2);
     assert.equal(host.counts.model, 2);
     assert.equal(host.telemetry.getFinishedSpans().filter(s => s.attributes['gen_ai.request.model']).length, 2);
-    console.log('GOAL-01 PREF-01 CAL-01: clarified, proposed, confirmed and verified on synthetic calendar');
+    console.log('GOAL-01 PREF-01 CAL-01: clarified, proposed, confirmed and verified on local SQLite calendar');
+    } finally {
+      localCalendar.close();
+    }
   } finally {
     console.log(JSON.stringify({model: host.fastModel.modelId, calls: host.counts.model,
       operations: host.store.readReplay().map(e => e.operation === 'error' ? e.outcome : e.operation)}));

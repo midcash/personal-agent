@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto';
-import {DEFAULT_TIME_ZONE, range} from '../core/calendar-time.ts';
-import type {CalendarTimeWindow, CreateStudyEventInput, PlanningCalendar} from '../core/ports.ts';
-import {CalendarEventSchema, type CalendarEvent} from '../core/schemas.ts';
+import {DEFAULT_TIME_ZONE, range} from '../src/core/calendar-time.ts';
+import type {CalendarTimeWindow, CreateStudyEventInput, PlanningCalendar} from '../src/core/ports.ts';
+import {CalendarEventSchema, type CalendarEvent} from '../src/core/schemas.ts';
 
 function listEventsInWindow(events: Iterable<CalendarEvent>, window: CalendarTimeWindow): CalendarEvent[] {
   const [winStart, winEnd] = range(window.startIso, window.endIso);

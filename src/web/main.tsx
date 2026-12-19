@@ -56,7 +56,7 @@ function ProposalCard({plan, busy, mutate, focus}: {
         <div>勿扰 {plan.preferences.quietHours.start} 至 {plan.preferences.quietHours.end} · 缓冲 {plan.preferences.bufferMinutes} 分钟</div>
       </div>
     </details>
-    {plan.slots.map(t=><button key={t.start} onClick={()=>focus({start:t.start,title:t.title})}
+    {plan.slots.map(t=><button key={t.start} onClick={()=>focus({start:t.start,title:t.title,eventId:t.eventId})}
       title={short(t.start)+' '+t.title+' → '+t.output} className={'task '+(t.conflict?'red':t.status==='verified'?'blue':waiting?'green':t.status==='pending'?'yellow':'grey')}>
       <span className="cut">{t.title}</span><time>{weekday(t.start)}{'\u3000'}{hm(t.start)} – {hm(t.end)}</time>
     </button>)}
@@ -133,8 +133,12 @@ function App() {
   }
   // The initial state already holds the lock for this first load.
   const openInitial = useEffectEvent(()=>settle(async()=>{
-    const [items,config] = await Promise.all([request<Summary[]>('/sessions'),request<{real:boolean}>('/models')]);
+    const [items,config] = await Promise.all([
+      request<Summary[]>('/sessions'),
+      request<{real:boolean; mode:'personal'|'dev'}>('/models'),
+    ]);
     setReal(config.real);setList(items);
+    if (config.mode === 'personal' && items[0]) return request('/sessions/'+items[0].id);
     const id = items.find(s=>s.id===sessionStorage.getItem('session'))?.id ?? items[0]?.id;
     return id?request('/sessions/'+id):request('/sessions',{model:'mock',scenario:'CAL-01'});
   }));
@@ -151,7 +155,7 @@ function App() {
     const key = (e:KeyboardEvent)=>{
       if (document.querySelector('dialog[open]')) return;
       if(e.key==='Escape'){setSettings(false);setDrawerClosed(true)}
-      if(e.altKey && e.key.toLowerCase()==='n' && !settings){e.preventDefault();void open()}
+      if(e.altKey && e.key.toLowerCase()==='n' && !settings && state?.mode==='dev'){e.preventDefault();void open()}
     };
     addEventListener('keydown',key);
     return ()=>removeEventListener('keydown',key);
@@ -181,18 +185,24 @@ function App() {
     if(result){updateDraft('');if(result.status==='offered')setFocus({start:result.plans.at(-1)!.slots[0].start})}
   }
   function switchModel(next:ModelMode) {
+    if (state!.mode === 'personal') {
+      if (state!.model === 'mock' && next !== 'mock' &&
+        !window.confirm('切换到 '+models[next]+'？保留当前个人日历与偏好，发送消息将调用真实模型，可能产生费用。')) return;
+      void mutate('/model',{model:next},'PATCH');
+      return;
+    }
     if ((next==='mock')!==(state!.model==='mock')) {
       if(window.confirm('离线与真实模型使用独立环境。保留原会话并新建 '+models[next]+' 会话？'+
         (next==='mock'?'':'发送消息将调用真实模型，可能产生费用。'))) void open(undefined,next);
     } else void mutate('/model',{model:next},'PATCH');
   }
   const toggle = <button className="icon" aria-label="切换会话列表" onClick={()=>collapse(!collapsed)}><PanelLeft/></button>;
-  const hint = busy?'正在处理…':plan?.status==='offered'?
+  const hint = busy?'正在处理…':state.modelError?state.modelError:plan?.status==='offered'?
     state.now>=plan.deadline?'截止时间已过，确认时将复核':
     state.now>plan.slots[0].start?'原时段已过，确认时将重新排期':
     plan.slots.some(t=>t.conflict)?'有时段冲突，确认时将重新检查':'有 1 份提案等待确认':
-    plan && plan.status!=='invalid'?status[plan.status]+' · 模拟日历':
-    state.model==='mock'?'Mock 使用预设任务，支持指定日期与时间':'真实模型 · 仅写入模拟日历';
+    plan && plan.status!=='invalid'?status[plan.status]+' · 本地日历':
+    state.model==='mock'?'Mock 使用预设任务，支持指定日期与时间':'真实模型 · 写入本地持久化日历';
   return <div id="frame" style={{'--density':density} as CSSProperties}>
   <div id="app" className={collapsed?'narrow':''}>
     {error && <div id="toast" role="alert">{error}</div>}
@@ -205,6 +215,7 @@ function App() {
     <aside className="column" id="side">
       <header className="brand row"><Mark size={23}/><b className="wide-only">ChronoMind</b>
         <div className="push wide-only"/>{toggle}</header>
+      {state.mode==='dev' && <>
       <button disabled={busy} className="add-chat" aria-label="新建会话" onClick={()=>open()}>
         <Plus/><span className="wide-only">新建会话</span><small className="push wide-only">Alt N</small></button>
       <div className="scroll sessions"><div className="group">最近会话</div>
@@ -212,9 +223,10 @@ function App() {
           disabled={busy} onClick={()=>open(item.id)} title={item.title}><span className="cut">{item.title}</span>
           <small className="push">{hm(item.updated)}</small>
           {item.status && ['offered','unresolved','partial','failed'].includes(item.status) && <i className="point"/>}
-        </button>)}</div>
+        </button>)}</div></>}
+      {state.mode==='personal' && <div className="scroll sessions"/>}
       <footer className="row foot"><button onClick={()=>setSettings(true)} aria-label="设置"><Settings/><span className="wide-only">设置</span></button>
-        <small className="wide-only">本地环境</small></footer>
+        <small className="wide-only">{state.mode==='personal'?'个人空间':'开发模式'}</small></footer>
     </aside>
     <main id="work" data-session-id={state.id} className={(other?'other ':'')+(full?'focus-chat':'')}
       style={!mobile&&!full&&width?{gridTemplateColumns:'clamp(324px,'+width+'%,calc(100% - 314px)) minmax(0,1fr)'}:{}}>
@@ -224,7 +236,7 @@ function App() {
         <button aria-label="设置" className="icon" onClick={()=>setSettings(true)}><Settings/></button></div>
       <section className="column" id="chat" aria-label="对话">
         <header className="head"><h2 className="cut">{state.title}</h2>
-          <ClockMenu state={state} mutate={mutate} busy={busy}/>
+          {state.mode==='dev' && <ClockMenu state={state} mutate={mutate} busy={busy}/>}
           {full && <button className="icon" aria-label="展开工作区" onClick={()=>hidePanel(false)}><PanelRight/></button>}
         </header>
         <div className="scroll" id="dialogue" ref={log}><div className="inner" id="log">
@@ -249,13 +261,13 @@ function App() {
           <form className="composer" onSubmit={e=>{e.preventDefault();void send(draft)}}>
             <textarea rows={2} maxLength={2000} aria-label="发送消息" value={draft} onChange={e=>updateDraft(e.target.value)}
               onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();void send(draft)}}}
-              placeholder={state.messages.length?'继续对话，或说明想调整的安排…':'输入你的目标…'} disabled={busy}/>
+              placeholder={state.modelError?'模型不可用，可先在右侧管理本地日历…':state.messages.length?'继续对话，或说明想调整的安排…':'输入你的目标…'} disabled={busy||Boolean(state.modelError)}/>
             <div className="row between">
               <label className="row model"><Box size={15}/>{models[state.model]}<ChevronDown size={13}/><select aria-label="模型" value={state.model} disabled={busy}
                 onChange={e=>switchModel(e.target.value as ModelMode)}>
                 {Object.entries(models).map(([v,t])=><option disabled={!real && v!=='mock'} value={v} key={v}>{t}</option>)}
               </select></label>
-              <button className="primary send" aria-label="发送" disabled={busy||!draft.trim()}><ArrowUp size={19}/></button>
+              <button className="primary send" aria-label="发送" disabled={busy||Boolean(state.modelError)||!draft.trim()}><ArrowUp size={19}/></button>
             </div>
           </form>
         </div>

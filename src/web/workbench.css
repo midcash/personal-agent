@@ -307,4 +307,11 @@ button svg.lucide[width="24"]{width:16px;height:16px;stroke-width:1.65}
 .tools button:hover:not(:disabled){background:var(--bubble)}
 .tools small{font-family:ui-monospace,monospace}
 .setting-row>svg{background:var(--soft);width:36px;height:36px;padding:9px;border-radius:8px;color:var(--sub)}
+.event-title{display:flex!important;align-items:center;gap:3px}
+.lock-icon{flex:none;opacity:.85}
+.cal-notice{margin:0 18px 8px;padding:6px 10px;border-radius:8px;background:var(--soft);font-size:12px;color:var(--sub)}
+.lock-row{padding:8px 0 4px;margin-bottom:8px;border-top:1px solid var(--line)}
+.deleted-list{display:flex;flex-direction:column;gap:8px;max-height:280px;overflow:auto;margin:6px 0}
+.deleted-item{padding:8px 10px;border:1px solid var(--line);border-radius:10px}
+.deleted-item strong{display:block;font-size:13px}
 @media(max-width:709px){#tabs{display:flex!important}.mobile-tabs{flex:none}.mobile-tabs .tab{flex:1}}
