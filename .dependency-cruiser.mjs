@@ -3,6 +3,7 @@ const L0 = '^src/core/';
 const L1 = '^src/adapters/';
 const L2 = '^src/control-plane/';
 const L3 = '^src/runtime/';
+const CALENDAR_ADAPTERS = '^src/adapters/(?:local|console)-calendar\\.ts$';
 
 export default {
   forbidden: [
@@ -33,6 +34,14 @@ export default {
       comment: 'L2 (src/control-plane) must not import L3 (src/runtime) modules.',
       from: {path: L2},
       to: {path: L3},
+    },
+    {
+      name: 'control-plane-no-calendar-adapter',
+      severity: 'error',
+      comment:
+        'L2 (src/control-plane) must only access calendars through L0 ports, never directly via L1 calendar adapters.',
+      from: {path: L2},
+      to: {path: CALENDAR_ADAPTERS},
     },
     {
       name: 'server-no-web-import',

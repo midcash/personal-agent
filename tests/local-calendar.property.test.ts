@@ -1,0 +1,136 @@
+import assert from 'node:assert/strict';
+import {describe, test} from 'vitest';
+import fc from 'fast-check';
+import {
+  CalendarDomainError,
+  canAgentMutateEvent,
+  findOverlappingEvents,
+  intervalsOverlap,
+  validateSameDayInterval,
+} from '../src/core/calendar.ts';
+import {nowInDefaultZone} from '../src/core/calendar-time.ts';
+import {pbtParams} from './pbt-config.ts';
+
+const baseMs = Date.parse('2026-12-15T00:00:00+08:00');
+const minuteInDayArb = fc.integer({min: 0, max: 23 * 60 + 50});
+
+const sameDayIntervalArb = fc
+  .tuple(fc.integer({min: 0, max: 6}), minuteInDayArb, fc.integer({min: 1, max: 180}))
+  .filter(([, startMin, dur]) => startMin + dur < 24 * 60)
+  .map(([dayOffset, startMin, dur]) => {
+    const dayBase = baseMs + dayOffset * 86_400_000;
+    return {
+      start: nowInDefaultZone(dayBase + startMin * 60_000),
+      end: nowInDefaultZone(dayBase + (startMin + dur) * 60_000),
+    };
+  });
+
+describe('core calendar deterministic property tests', () => {
+  test('intervalsOverlap is symmetric, reflexive, and false for touching half-open boundaries', () => {
+    fc.assert(
+      fc.property(sameDayIntervalArb, sameDayIntervalArb, (a, b) => {
+        assert.equal(intervalsOverlap(a.start, a.end, a.start, a.end), true);
+        assert.equal(
+          intervalsOverlap(a.start, a.end, b.start, b.end),
+          intervalsOverlap(b.start, b.end, a.start, a.end),
+        );
+      }),
+      pbtParams({numRuns: 100, seedOffset: 410}),
+    );
+
+    // Explicitly construct touching adjacent half-open intervals [t0, t1) and [t1, t2).
+    const adjacentPairArb = fc
+      .tuple(fc.integer({min: 0, max: 6}), fc.integer({min: 0, max: 20 * 60}), fc.integer({min: 1, max: 120}), fc.integer({min: 1, max: 120}))
+      .map(([dayOffset, startMin, dur1, dur2]) => {
+        const dayBase = baseMs + dayOffset * 86_400_000;
+        const t0 = nowInDefaultZone(dayBase + startMin * 60_000);
+        const t1 = nowInDefaultZone(dayBase + (startMin + dur1) * 60_000);
+        const t2 = nowInDefaultZone(dayBase + (startMin + dur1 + dur2) * 60_000);
+        return {a: {start: t0, end: t1}, b: {start: t1, end: t2}};
+      });
+
+    fc.assert(
+      fc.property(adjacentPairArb, ({a, b}) => {
+        assert.equal(intervalsOverlap(a.start, a.end, b.start, b.end), false);
+        assert.equal(intervalsOverlap(b.start, b.end, a.start, a.end), false);
+      }),
+      pbtParams({numRuns: 80, seedOffset: 415}),
+    );
+  });
+
+  test('findOverlappingEvents excludes deleted events and self, and matches pairwise overlap', () => {
+    const eventArb = fc.record({
+      id: fc.stringMatching(/^ev-[a-z0-9]{1,6}$/),
+      interval: sameDayIntervalArb,
+      deleted: fc.boolean(),
+    });
+
+    fc.assert(
+      fc.property(
+        sameDayIntervalArb,
+        fc.option(fc.stringMatching(/^ev-[a-z0-9]{1,6}$/), {nil: undefined}),
+        fc.array(eventArb, {maxLength: 15}),
+        (candidateInterval, candidateId, rawEvents) => {
+          const events = rawEvents.map(item => ({
+            id: item.id,
+            start: item.interval.start,
+            end: item.interval.end,
+            deletedAt: item.deleted ? '2026-12-15T08:00:00+08:00' : undefined,
+          }));
+          const actual = findOverlappingEvents(
+            {id: candidateId, start: candidateInterval.start, end: candidateInterval.end},
+            events,
+          );
+          const expected = events
+            .filter(
+              e =>
+                !e.deletedAt &&
+                e.id !== candidateId &&
+                intervalsOverlap(candidateInterval.start, candidateInterval.end, e.start, e.end),
+            )
+            .map(e => e.id);
+          assert.deepEqual(actual, expected);
+        },
+      ),
+      pbtParams({numRuns: 100, seedOffset: 420}),
+    );
+  });
+
+  test('canAgentMutateEvent allows mutation if and only if event is active and unlocked', () => {
+    fc.assert(
+      fc.property(
+        fc.boolean(),
+        fc.option(fc.constant('2026-12-15T10:00:00+08:00'), {nil: undefined}),
+        (locked, deletedAt) => {
+          assert.equal(canAgentMutateEvent({locked, deletedAt}), !locked && !deletedAt);
+        },
+      ),
+      pbtParams({numRuns: 40, seedOffset: 430}),
+    );
+  });
+
+  test('validateSameDayInterval accepts valid same-day UTC+8 intervals and rejects inverted or cross-day inputs', () => {
+    fc.assert(
+      fc.property(sameDayIntervalArb, ({start, end}) => {
+        const [normStart, normEnd] = validateSameDayInterval(start, end);
+        assert.equal(normStart.slice(0, 10), normEnd.slice(0, 10));
+        assert.ok(normStart.endsWith('+08:00') && normEnd.endsWith('+08:00'));
+
+        assert.throws(
+          () => validateSameDayInterval(end, start),
+          err => err instanceof CalendarDomainError && err.code === 'invalid_interval',
+        );
+        assert.throws(
+          () => validateSameDayInterval(start, start),
+          err => err instanceof CalendarDomainError && err.code === 'invalid_interval',
+        );
+      }),
+      pbtParams({numRuns: 80, seedOffset: 440}),
+    );
+
+    assert.throws(
+      () => validateSameDayInterval('2026-12-15T23:00:00+08:00', '2026-12-16T01:00:00+08:00'),
+      err => err instanceof CalendarDomainError && err.code === 'invalid_interval',
+    );
+  });
+});

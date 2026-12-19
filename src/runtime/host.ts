@@ -61,7 +61,7 @@ export interface StartHostDeps {
   readonly blockNetworkInOffline?: boolean;
 }
 
-function acquireExclusiveHostLock(lockPath: string): DatabaseSync {
+export function acquireExclusiveHostLock(lockPath: string): DatabaseSync {
   // OS-level EXCLUSIVE transaction stays uncommitted until process exit or SIGKILL,
   // avoiding stale pid files and preventing two hosts from sharing one SQLite store.
   const lockDb = new DatabaseSync(lockPath);
