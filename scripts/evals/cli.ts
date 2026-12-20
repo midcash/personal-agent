@@ -5,7 +5,7 @@ import {z} from 'zod';
 import {resolveOtlpConfig} from '../../src/adapters/telemetry.ts';
 import {loadEnv} from '../../src/core/env.ts';
 import {dataset} from './dataset.ts';
-import {save, snapshot} from './report.ts';
+import {captureProvenance, fingerprints, save, snapshot} from './report.ts';
 import {runSuite} from './runner.ts';
 import type {RunConfig} from './contracts.ts';
 
@@ -41,10 +41,20 @@ export async function baseline(args: string[]) {
     if (!process.env.DEEPSEEK_API_KEY?.trim()) throw new Error('Missing DEEPSEEK_API_KEY');
     if (config.exportTraces && !resolveOtlpConfig().enabled) throw new Error('Missing OTLP configuration');
   }
+  const provenance = captureProvenance(config.mode);
   mkdirSync(dirname(config.out), {recursive: true});
   mkdirSync(config.out); // Never merge runs or overwrite previous evidence.
   const results = await runSuite(cases, config);
-  const s = snapshot(cases, results, config);
+  // Disk contents after a long run can signal drift, but must not replace the starting revision.
+  let status: 'unchanged' | 'changed' | 'unavailable';
+  try {
+    const after = fingerprints(config.mode);
+    const keys = Object.keys(after) as (keyof typeof after)[];
+    status = keys.every(key => after[key] === provenance[key]) ? 'unchanged' : 'changed';
+  } catch {
+    status = 'unavailable';
+  }
+  const s = snapshot(cases, results, config, provenance, status);
   save(config.out, s);
   return s;
 }

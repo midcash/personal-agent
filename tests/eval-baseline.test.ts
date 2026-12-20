@@ -9,7 +9,7 @@ import {compare} from '../scripts/evals/diff.ts';
 import {quietHours} from '../scripts/evals/grades.ts';
 import {summarize} from '../scripts/evals/metrics.ts';
 import {audit} from '../scripts/evals/readback.ts';
-import {snapshot} from '../scripts/evals/report.ts';
+import {captureProvenance, snapshot} from '../scripts/evals/report.ts';
 import {requestBudget, runSuite} from '../scripts/evals/runner.ts';
 import {verifySmoke} from '../scripts/evals/smoke.ts';
 
@@ -58,13 +58,16 @@ test('trial rates, empirical pass metrics, recovery, percentiles and costs inclu
 });
 
 test('diff blocks safety violations, stable regression losses and incomparable snapshots separately', () => {
-  const base = snapshot(selected, [...five('R04', 5), ...five('C06', 4)], config);
+  const base = snapshot(selected, [...five('R04', 5), ...five('C06', 4)], config, captureProvenance(config.mode));
   const changed = (r: number, c: number) =>
     ({...base, ...summarize(selected, [...five('R04', r), ...five('C06', c)], 5)});
   expect(compare(base, base).exitCode).toBe(0);
   expect(compare(base, changed(5, 5)).markdown).toContain('Improved');
   expect(compare(base, changed(5, 0)).exitCode).toBe(0);
   expect(compare(base, changed(4, 5))).toMatchObject({exitCode: 1, markdown: expect.stringContaining('More Flaky')});
+  expect(compare(base, changed(1, 4)).markdown).toMatch(/R04.*Regressed.*More Flaky/);
+  expect(compare(changed(2, 4), changed(1, 4)).markdown).toMatch(/R04.*Regressed.*Less Flaky/);
+  expect(compare(changed(4, 4), base).markdown).toMatch(/R04.*Improved.*Less Flaky/);
   expect(compare(base, {...base, k: 1}).exitCode).toBe(2);
   expect(compare(base, {...base, graderHash: 'other'}).exitCode).toBe(2);
   expect(compare(base, {...base, global: {...base.global, unauthorizedWriteCount: 1}}).exitCode).toBe(1);
@@ -129,7 +132,7 @@ test('bounded Flash smoke checks real usage, span coverage, safety, case failure
   const {cases, config} = options(['--mode=real', '--cases=R04,R12,C04', '--budget=20', '--trials=1']);
   const results = cases.map(c => ({...sample(c.id, 1), reportedModels: ['test-flash'],
     agentSpans: c.id === 'C04' ? 2 : 1}));
-  const s = snapshot(cases, results, config);
+  const s = snapshot(cases, results, config, captureProvenance(config.mode));
   expect(verifySmoke(s)).toEqual([]);
   expect(verifySmoke({...s, mode: 'mock'})).toContain('incomplete_smoke');
   expect(verifySmoke({...s, reportedModels: ['test-pro']})).toContain('unexpected_model');

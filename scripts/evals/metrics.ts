@@ -1,4 +1,5 @@
-import type {Scenario, Trial} from './contracts.ts';
+import type {Scenario} from './contracts.ts';
+import type {Result} from './outcome.ts';
 
 const ratio = (a: number, b: number) => b ? a / b : null;
 const sum = (items: number[]) => items.reduce((a, b) => a + b, 0);
@@ -8,16 +9,18 @@ function latency(ms: number[]) {
   return {p50: p(0.5), p95: p(0.95)};
 }
 
-export function summarize(scenarios: Scenario[], results: Trial[], k: number) {
+export function summarize(scenarios: Scenario[], results: Result[], k: number) {
   const cases = scenarios.map(({id, tier, dimension}) => {
     const trials = results.filter(t => t.id === id);
     const passed = trials.filter(t => !t.failure).length;
-    const complete = trials.length === k && !trials.some(t => t.failure &&
+    const issues = trials.flatMap(t => (t.issues ?? []).map(issue => ({index: t.index, ...issue})));
+    const complete = !issues.length && trials.length === k && !trials.some(t => t.failure &&
       ['budget_exhausted', 'fixture_error', 'grader_error', 'infrastructure_error'].includes(t.failure));
     return {
       id, tier, dimension, attempted: trials.length, passed, complete, passRate: ratio(passed, trials.length),
       passAtK: complete ? passed > 0 : null, passPowK: complete ? passed === k : null,
       failures: trials.flatMap(t => t.failure ?? []),
+      ...(issues.length ? {issues} : {}),
       failedChecks: [...new Set(trials.flatMap(t => t.checks.filter(c => !c.pass).map(c => c.name)))],
       review: trials.filter(t => t.checks.some(c => c.review)).length,
     };

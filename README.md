@@ -51,6 +51,10 @@ npm.cmd start -- --data $data --now-file 2026-12-14T15:30:00+08:00
 - `npm.cmd run eval:baseline -- --mode=real --model=flash --cases=R04 --trials=1 --budget=8` 用全新临时日历排障。也可用 `--tier=regression` 或 `--tier=capability` 筛选。真实全量仅在预算确认后运行，默认请求上限 500，确认和拒绝不调用模型。
 - `npm.cmd run eval:diff -- baseline.json candidate.json` 输出 Markdown。越权写入或原本全过的回归题退化返回 1，比较条件不一致或样本不完整返回 2。
 
+使用当前评分器时，运行 `npm.cmd run eval:diff -- evals/replays/v1-flash-86985142.json candidate.json`。这份[离线复核快照](evals/replays/v1-flash-86985142.json)保留原模型执行版本、时间和用量。复核使用既有 120 次试验的脱敏记录，重新判定 515 项题目检查，另核对 15 项改期的时段。事件 ID 已脱敏，目标身份和 SQLite 回读沿用原审计结论。与锁定版逐题成绩一致，新增模型请求为 0。原快照继续用于旧评分器。
+
+执行前固定源码和 Git 版本，运行中检测到源码变化或证据缺失会保留已有成绩并标为不完整。Diff 分列成功率和抖动变化，相同重复次数下，用通过和失败次数中的较小值衡量抖动。Mock 脚本只参与离线版本比较。
+
 默认在 `.tmp/evals/` 下创建独立目录，输出 `report.md` 和 `snapshot.json`。失败与需语义复核的试验另存脱敏记录，`--details` 保存全部明细，`--out=<新目录>` 指定输出目录。正式归档前复核失败与语义样本，仅归档合成数据的聚合结果。真实模式可显式启用 `--export-traces`。
 
 ## 可选 OTLP 追踪

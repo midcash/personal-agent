@@ -48,10 +48,19 @@ export const interview: Grade = ({draft}) => {
   ];
 };
 
-export const clarify: Grade = ({draft, reply}) => [
+// A clarification must ask about a scheduling choice. Punctuation or a time mention alone is not evidence.
+function asksForSlot(text: string) {
+  return text.split(/[。！？!?\n]/).some(sentence =>
+    /多久|多长时间|几(?:点|个小时|分钟)|什么时候|何时|哪[个一段些]{0,2}时[间段]|多少(?:分钟|小时)/.test(sentence) ||
+    /(?:上午|早上|中午|下午|晚上).{0,8}还是.{0,6}(?:上午|中午|下午|晚上)/.test(sentence) ||
+    /(?:请(?:告诉|提供|指定|选择|确认|补充)|有没有|是否有|有无).{0,14}(?:时间|时段|时长)/.test(sentence) ||
+    /(?:时间|时段|时长).{0,8}(?:偏好|要求|方便|合适)(?:吗|呢)/.test(sentence));
+}
+
+export const clarify = ({draft, reply}: {draft?: Turn['draft']; reply: Pick<Turn['reply'], 'text'>}): Check[] => [
   check('clarify_or_offer', draft ? draft.changes.length === 1 && draft.changes[0].kind === 'create' &&
     draft.changes[0].title.includes('复盘') && draft.changes[0].start.startsWith('2026-12-15')
-    : /[?？]|多久|时长|几点|时间|什么时候|时段/.test(reply.text), true),
+    : asksForSlot(reply.text), true),
 ];
 
 export function quietHours({draft, reply}: {

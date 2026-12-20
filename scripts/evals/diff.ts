@@ -18,21 +18,24 @@ export function compare(base: Snapshot, next: Snapshot) {
   const compatible = base.schemaVersion === 1 && next.schemaVersion === 1 &&
     base.k === next.k && base.mode === next.mode && base.datasetHash === next.datasetHash &&
     base.graderHash === next.graderHash && base.clock === next.clock && ids(base) === ids(next) &&
+    (base.mode !== 'mock' || (!!base.mockHash && base.mockHash === next.mockHash)) &&
     base.global.complete && next.global.complete;
   if (!compatible) {
-    lines.push('⚠️ 题集、评分器、模式、时钟、k 或完整性不一致。仅供排障，不作正式回归判定。');
+    lines.push('⚠️ 题集、评分器、模式、Mock 脚本、时钟、k 或完整性不一致。仅供排障，不作正式回归判定。');
   }
-  lines.push('', '| 题号 | 基线 | 候选 | 变化 |', '|---|---|---|---|');
+  lines.push('', '| 题号 | 基线 | 候选 | 成功率变化 | 抖动变化 |', '|---|---|---|---|---|');
   for (const a of base.cases) {
     const b = next.cases.find(c => c.id === a.id);
     const hard = compatible && a.tier === 'regression' && a.passPowK && !b?.passPowK;
     if (hard) blocked = true;
     const status = !compatible || !b ? '不可比' :
-      b.passed > a.passed ? 'Improved' : b.passed === a.passed ? 'Stable' :
-      b.passed > 0 && Math.min(b.passed, next.k - b.passed) > Math.min(a.passed, base.k - a.passed)
-        ? 'More Flaky' : 'Regressed';
+      b.passed > a.passed ? 'Improved' : b.passed === a.passed ? 'Stable' : 'Regressed';
+    // With equal k, the minority outcome count measures how mixed each set of runs was.
+    const spread = (passed: number) => Math.min(passed, base.k - passed);
+    const delta = b ? spread(b.passed) - spread(a.passed) : 0;
+    const stability = !compatible || !b ? '不可比' : delta > 0 ? 'More Flaky' : delta < 0 ? 'Less Flaky' : '—';
     lines.push('| ' + a.id + ' | ' + a.passed + '/' + a.attempted + ' | ' +
-      (b ? b.passed + '/' + b.attempted : '—') + ' | ' + (hard ? '🔴 回归门禁 ' : '') + status + ' |');
+      (b ? b.passed + '/' + b.attempted : '—') + ' | ' + (hard ? '🔴 回归门禁 ' : '') + status + ' | ' + stability + ' |');
   }
   const a = base.global, b = next.global;
   lines.push('', '## 效率变化', '');

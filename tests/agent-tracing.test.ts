@@ -40,7 +40,14 @@ test('agent, model and failed tool share a trace without exporting payloads or p
     const tools = children.filter(s => s.name.startsWith('execute_tool '));
     expect(tools.map(s => s.status.code)).toEqual([SpanStatusCode.OK, SpanStatusCode.ERROR]);
     expect(tools[1].attributes).toMatchObject({'error.type': 'invalid_input', 'chronomind.reads_notes': true});
-    expect(tools[1].duration[1]).toBeGreaterThanOrEqual(0);
+    const nanos = ([sec, ns]: [number, number]) => BigInt(sec) * 1_000_000_000n + BigInt(ns);
+    for (const tool of tools) {
+      expect(tool.ended).toBe(true);
+      expect(nanos(tool.startTime)).toBeGreaterThanOrEqual(nanos(agent.startTime));
+      expect(nanos(tool.endTime)).toBeLessThanOrEqual(nanos(agent.endTime));
+      expect(nanos(tool.duration)).toBe(nanos(tool.endTime) - nanos(tool.startTime));
+      expect(nanos(tool.duration)).toBeGreaterThanOrEqual(0n);
+    }
     expect(spans.at(-1)?.events[0]).toMatchObject({name: 'gen_ai.evaluation.result', attributes: {
       'gen_ai.evaluation.score.value': 0, 'gen_ai.evaluation.explanation': 'tool_error',
     }});

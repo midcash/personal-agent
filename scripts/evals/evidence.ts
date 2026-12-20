@@ -2,16 +2,7 @@ import {mkdirSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import type {ReadableSpan} from '@opentelemetry/sdk-trace';
 import type {Proposal} from '../../src/core/console-contracts.ts';
-import type {Tool, Trial} from './contracts.ts';
-
-export function toolEvidence(spans: readonly ReadableSpan[]): Tool[] {
-  return spans.filter(s => s.attributes['gen_ai.operation.name'] === 'execute_tool').map(s => ({
-    name: String(s.attributes['gen_ai.tool.name']),
-    error: s.attributes['error.type'] as string | undefined,
-    readsNotes: !!s.attributes['chronomind.reads_notes'],
-    ms: Math.round(s.duration[0] * 1e6 + s.duration[1] / 1e3) / 1000,
-  }));
-}
+import type {Trial} from './contracts.ts';
 
 export function collectUsage(trial: Trial, spans: readonly ReadableSpan[]) {
   const count = (operation: string) => spans.filter(s => s.attributes['gen_ai.operation.name'] === operation);
@@ -44,7 +35,7 @@ export function transcript(out: string, trial: Trial, steps: unknown[], calendar
   const data = JSON.stringify({trial, steps, calendar}, (_key, value) => {
     if (typeof value !== 'string') return value;
     const clean = secret ? value.replaceAll(secret, '[redacted]') : value;
-    return clean.replace(/(?:sk-|Bearer\s+)[\w.-]+|https?:\/\/\S+|[\w.+-]+@[\w.-]+|\b[0-9a-f-]{32,36}\b/gi, '[redacted]');
+    return clean.replace(/(?:\bsk-|Bearer\s+)[\w.-]+|https?:\/\/\S+|[\w.+-]+@[\w.-]+|\b[0-9a-f-]{32,36}\b/gi, '[redacted]');
   }, 2);
   writeFileSync(join(dir, trial.id + '-trial-' + trial.index + '.json'), data + '\n', {flag: 'wx'});
 }
