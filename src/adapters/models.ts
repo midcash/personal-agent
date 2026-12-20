@@ -1,5 +1,6 @@
+import {finished} from 'node:stream/promises';
 import {createModels} from '@earendil-works/pi-ai/models';
-import type {AssistantMessageEventStream} from '@earendil-works/pi-ai';
+import type {AssistantMessageEventStream, SimpleStreamOptions} from '@earendil-works/pi-ai';
 import {deepseekProvider} from '@earendil-works/pi-ai/providers/deepseek';
 import {
   fauxAssistantMessage,
@@ -19,11 +20,73 @@ export interface ConfiguredModels {
   readonly availableModels: readonly ModelRef[];
 }
 
+export type TransportFailure = 'NETWORK_ERROR' | 'REQUEST_TIMEOUT' | 'RATE_LIMIT' | 'SERVER_ERROR';
+
 export interface ModelOptions {
   beforeModelCall?: (model: string) => void;
+  onRequestOutcome?: (outcome: Promise<TransportFailure | undefined>) => void;
   parentContext?: () => Context | undefined;
   offlineResponse?: FauxResponseFactory;
   boundedPlanning?: boolean;
+}
+
+function networkFailure(error: unknown): TransportFailure | undefined {
+  if (error instanceof Error && error.name === 'TimeoutError') return 'REQUEST_TIMEOUT';
+  for (const cause of [error, error instanceof Error ? error.cause : undefined]) {
+    if (!cause || typeof cause !== 'object' || !('code' in cause)) continue;
+    switch (cause.code) {
+      case 'ETIMEDOUT': case 'UND_ERR_CONNECT_TIMEOUT': case 'UND_ERR_HEADERS_TIMEOUT':
+      case 'UND_ERR_BODY_TIMEOUT':
+        return 'REQUEST_TIMEOUT';
+      case 'ECONNRESET': case 'ECONNREFUSED': case 'ECONNABORTED': case 'ENETUNREACH':
+      case 'EHOSTUNREACH': case 'EAI_AGAIN': case 'ENOTFOUND': case 'EPIPE': case 'UND_ERR_SOCKET':
+      case 'UND_ERR_RES_CONTENT_LENGTH_MISMATCH':
+        return 'NETWORK_ERROR';
+    }
+  }
+}
+
+// pi-ai 1.4 normalizes transport errors to text and only invokes onResponse after HTTP success.
+// Observe the individual request before normalization. Never inspect or forward the error body.
+function observeTransport(
+  options: SimpleStreamOptions,
+  deadline: AbortSignal,
+  report: NonNullable<ModelOptions['onRequestOutcome']>,
+  start: () => AssistantMessageEventStream,
+) {
+  const send = options.fetch ?? globalThis.fetch;
+  let failure: TransportFailure | undefined;
+  let bodyFailure: Promise<TransportFailure | undefined> | undefined;
+  options.fetch = async (...args) => {
+    let response: Response;
+    try {
+      response = await send(...args);
+    } catch (error) {
+      failure = networkFailure(error);
+      throw error;
+    }
+    const {status, body} = response;
+    if (status === 408 || status === 504) failure = 'REQUEST_TIMEOUT';
+    else if (status === 429) failure = 'RATE_LIMIT';
+    else if (status >= 500 && status < 600) failure = 'SERVER_ERROR';
+    else if (response.ok && body) {
+      // Node 22 accepts Web streams here without locking or consuming them. Its types only list Node streams.
+      // A caller abort during SDK teardown must not mask a socket failure already in flight.
+      bodyFailure = finished(body as unknown as NodeJS.ReadableStream, {cleanup: true, signal: deadline})
+        .then(() => undefined, networkFailure);
+    }
+    return response;
+  };
+  const stream = start();
+  // The SDK may finish normalizing an error before Node reports the body socket failure.
+  const outcome = stream.result().then(async ({stopReason, rawStopReason}): Promise<TransportFailure | undefined> => {
+    if (stopReason !== 'error' && stopReason !== 'aborted') return;
+    if (options.signal?.reason?.name === 'TimeoutError') return 'REQUEST_TIMEOUT';
+    if (rawStopReason === 'network_error') return 'NETWORK_ERROR';
+    return failure ?? bodyFailure;
+  }, networkFailure);
+  report(outcome);
+  return stream;
 }
 
 // Bare offline hosts echo input. Console hosts inject their own scripted tool calls.
@@ -107,15 +170,17 @@ export function configureModels(
     ...provider,
     getModels: () => configured,
     streamSimple: ((...args: Parameters<typeof provider.streamSimple>) => {
-      if (options.boundedPlanning) {
-        const timeout = AbortSignal.timeout(30_000);
-        const signal = args[2]?.signal;
-        args[2] = {
-          ...args[2], maxRetries: 0, maxTokens: 2048, temperature: 0,
-          signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-        };
-      }
-      return request(args[0], () => provider.streamSimple(...args));
+      const start = () => provider.streamSimple(...args);
+      if (!options.boundedPlanning) return request(args[0], start);
+      const timeout = AbortSignal.timeout(30_000);
+      const signal = args[2]?.signal;
+      const bounded = {
+        ...args[2], maxRetries: 0, maxTokens: 2048, temperature: 0,
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      };
+      args[2] = bounded;
+      const report = options.onRequestOutcome;
+      return request(args[0], () => report ? observeTransport(bounded, timeout, report, start) : start());
     }) as typeof provider.streamSimple,
   });
 

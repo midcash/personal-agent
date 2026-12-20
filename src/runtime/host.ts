@@ -59,6 +59,8 @@ export interface StartHostDeps {
   readonly runtimeAdapter?: DurableRuntimeAdapter;
   readonly env?: Record<string, string | undefined>;
   readonly telemetryMode?: 'auto' | 'memory' | 'noop';
+  /** Borrowed from the caller, who owns flushing and shutdown. */
+  readonly telemetry?: TelemetryRuntime;
   /** Keep this offline host's telemetry local even if auto export is requested. */
   readonly blockNetworkInOffline?: boolean;
 }
@@ -138,11 +140,13 @@ export async function startChronoMindHost(
     }
     const counts = {model: 0};
     const requested = deps.telemetryMode ?? (offline ? 'noop' : 'auto');
-    const telemetry = createTelemetry({
-      mode: offline && deps.blockNetworkInOffline && requested === 'auto' ? 'noop' : requested,
+    const localOnly = offline && deps.blockNetworkInOffline;
+    const borrowed = localOnly && deps.telemetry?.mode === 'otlp' ? undefined : deps.telemetry;
+    const telemetry = borrowed ?? createTelemetry({
+      mode: localOnly && requested === 'auto' ? 'noop' : requested,
       env,
     });
-    cleanup.push(() => telemetry.shutdown());
+    if (!borrowed) cleanup.push(() => telemetry.shutdown());
     const tracer = telemetry.mode === 'noop' ? undefined : telemetry.tracer;
     const agentRuntime = new AgentRuntime();
     const configuredModels = configureModels(offline, model => {

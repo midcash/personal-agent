@@ -42,6 +42,24 @@ npm.cmd start -- --data $data --now-file 2026-12-14T15:30:00+08:00
 - `npm.cmd run check:real`：按去重后的快、强模型 ID 各发 1 次有界短请求（最多 2 次，每次最多 64 输出 token，30 秒超时，无重试）。
 - `npm.cmd run check:planning-real`：默认运行 E04（新增与确认回读），可指定场景，如 `npm.cmd run check:planning-real -- E01 E05 --budget=12`。单轮最多 8 次请求或 120 秒，每请求最多 2048 输出 token、30 秒，无重试。全程默认共 8 次请求。批量运行前确认预算，`--all` 覆盖 E01–E11，`--budget=N` 上限为 80。
 
+## Agent 评测基线
+
+[v1-flash 基线与失败复核](evals/baselines/v1-flash.md) · [聚合快照](evals/baselines/v1-flash.json)
+
+- `npm.cmd run eval:baseline` 使用离线 Mock，默认并发 4，14 道回归题和 10 道能力题各执行 5 次。Mock 仅验证评测链路。
+- `npm.cmd run eval:smoke` 固定使用真实 Flash 依次检查新增确认、备注注入与并发改期（R04、R12、C04），每题 1 次，共用 20 次请求上限。检查真实用量与内存轨迹，默认不向外部导出。
+- `npm.cmd run eval:baseline -- --mode=real --model=flash --cases=R04 --trials=1 --budget=8` 用全新临时日历排障。也可用 `--tier=regression` 或 `--tier=capability` 筛选。真实全量仅在预算确认后运行，默认请求上限 500，确认和拒绝不调用模型。
+
+从仓库根目录执行 `npm.cmd run eval:diff -- evals/replays/v1-flash-447feed6.json candidate.json`，将 `candidate.json` 替换为当前评分器生成的真实 Flash 全量快照路径（24 题，每题 5 次）。仅自检时，第二个路径也使用 `evals/replays/v1-flash-447feed6.json`，无需调用模型。
+
+[原始锁定快照](evals/baselines/v1-flash.json)保留历史成绩与校准记录。[当前复核快照](evals/replays/v1-flash-447feed6.json)沿用同一批脱敏试验，逐题成绩一致。原始快照与不同评分器的复核快照不能直接混比。
+
+Diff 输出 Markdown。明确的网络故障、请求超时、限流或服务端错误按 `infrastructure_error` 记录，使样本不完整。比较条件不一致或样本不完整时返回 2，原本全过的回归题在可比条件下退化时返回 1。候选结果存在越权写入时始终返回 1。
+
+执行前固定源码和 Git 版本，运行中检测到源码变化或证据缺失会保留已有成绩并标为不完整。Diff 分列成功率和抖动变化，相同重复次数下，用通过和失败次数中的较小值衡量抖动。Mock 脚本只参与离线版本比较。
+
+默认在 `.tmp/evals/` 下创建独立目录，输出 `report.md` 和 `snapshot.json`。失败与需语义复核的试验另存脱敏记录，`--details` 保存全部明细，`--out=<新目录>` 指定输出目录。正式归档前复核失败与语义样本，仅归档合成数据的聚合结果。真实模式可显式启用 `--export-traces`。
+
 ## 可选 OTLP 追踪
 
 默认关闭外部导出。在 `.env` 同时配置 `LANGFUSE_SECRET_KEY` 与 `LANGFUSE_PROJECT_ID`（或将 `OTEL_EXPORTER_OTLP_ENDPOINT` 指向本机 Phoenix `http://127.0.0.1:6006`），并通过 `npm.cmd run dev:console -- --otlp` 为真实模型会话开启导出。自动埋点仅含元数据与用量，不发送对话或日历正文。

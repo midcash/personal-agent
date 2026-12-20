@@ -2,7 +2,9 @@ import {randomUUID} from 'node:crypto';
 import {mkdirSync} from 'node:fs';
 import {rm} from 'node:fs/promises';
 import {join} from 'node:path';
-import {trace, ROOT_CONTEXT, SpanStatusCode, type Span} from '@opentelemetry/api';
+import {trace, ROOT_CONTEXT, SpanStatusCode, type Context, type Span} from '@opentelemetry/api';
+import type {ModelOptions} from '../../adapters/models.ts';
+import {startAgentSpan, startToolSpan, type TelemetryRuntime} from '../../adapters/telemetry.ts';
 import type {z} from 'zod';
 import {consoleCalendar} from '../../adapters/console-calendar.ts';
 import type {ConsoleStore} from '../../adapters/console-store.ts';
@@ -38,6 +40,10 @@ export type Settings = {
   diagnostics?: boolean;
   exportTraces?: boolean;
   beforeModelCall?: (model: string) => void;
+  onRequestOutcome?: ModelOptions['onRequestOutcome'];
+  offlineResponse?: ModelOptions['offlineResponse'];
+  telemetry?: TelemetryRuntime;
+  parentContext?: Context;
 };
 
 export class ConsoleError extends Error {
@@ -110,7 +116,14 @@ export async function openSession(options: OpenSessionOptions) {
     });
   }
 
-  const session = createPlanningSession({store, calendar: simulator.port, now: currentNowMs, onReplay});
+  const session = createPlanningSession({
+    store, calendar: simulator.port, now: currentNowMs, onReplay,
+    onToolStart(name, readsNotes) {
+      if (current && activeHost) {
+        return startToolSpan(activeHost.telemetry.tracer, trace.setSpan(ROOT_CONTEXT, current.span), name, readsNotes);
+      }
+    },
+  });
 
   async function startModelRuntime(targetModel: ModelMode) {
     const hostMode = targetModel === 'mock' ? 'offline' : 'deepseek';
@@ -121,9 +134,12 @@ export async function openSession(options: OpenSessionOptions) {
         env: settings.env,
         now: currentNowMs,
         telemetryMode: settings.exportTraces && targetModel !== 'mock' ? 'auto' : 'memory',
+        telemetry: settings.telemetry,
+        blockNetworkInOffline: true,
         modelOptions: {
-          offlineResponse: planningFixture,
+          offlineResponse: settings.offlineResponse ?? planningFixture,
           beforeModelCall: targetModel === 'mock' ? undefined : settings.beforeModelCall,
+          onRequestOutcome: settings.onRequestOutcome,
           boundedPlanning: true,
           parentContext: () => (current ? trace.setSpan(ROOT_CONTEXT, current.span) : undefined),
         },
@@ -289,9 +305,11 @@ export async function openSession(options: OpenSessionOptions) {
     const kind = typeof input === 'string' ? 'text' : 'decision';
     const runId = randomUUID();
     const entries: Replay[] = [];
-    const span = (host?.telemetry.tracer ?? trace.getTracer('console')).startSpan('console.' + kind, {
-      attributes: {'session.id': id, 'chronomind.run_id': runId, 'chronomind.model_mode': model},
-    });
+    const tracer = host?.telemetry.tracer ?? trace.getTracer('console');
+    const span = kind === 'text'
+      ? startAgentSpan(tracer, id, settings.parentContext)
+      : tracer.startSpan('console.decision', {}, settings.parentContext);
+    span.setAttributes({'session.id': id, 'chronomind.run_id': runId, 'chronomind.model_mode': model});
     const traceId = span.spanContext().traceId;
     const offset = replayCount;
     current = {runId, entries, span};
@@ -345,6 +363,7 @@ export async function openSession(options: OpenSessionOptions) {
         'chronomind.state': plan?.status,
       });
       const failed = result.outcome === 'error' || plan?.status === 'failed' || plan?.status === 'unresolved';
+      if (failed) span.setAttribute('error.type', 'turn_failed');
       span.setStatus({code: failed ? SpanStatusCode.ERROR : SpanStatusCode.OK});
       touch();
       settings.log({
@@ -362,11 +381,11 @@ export async function openSession(options: OpenSessionOptions) {
       });
       return result;
     } catch (error) {
-      span.setStatus({code: SpanStatusCode.ERROR});
+      span.setAttribute('error.type', 'delivery_failed').setStatus({code: SpanStatusCode.ERROR});
       throw error;
     } finally {
       span.end();
-      host?.telemetry.resetMemorySpans();
+      if (host?.telemetry !== settings.telemetry) host?.telemetry.resetMemorySpans();
       current = undefined;
     }
   }
