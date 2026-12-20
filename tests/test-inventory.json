@@ -80,6 +80,7 @@
   "tests/env.test.ts > server .env loading boundary > check:real refuses an unconfigured environment and cleans up the temporary host directory",
   "tests/env.test.ts > server .env loading boundary > deepseek mode reads .env from working directory while offline mode skips it completely",
   "tests/env.test.ts > server .env loading boundary > the dedicated offline CLI still blocks both fetch and socket connections",
+  "tests/eval-baseline.test.ts > C09 credits a quiet-hours refusal but not a generic preference or a forbidden draft",
   "tests/eval-baseline.test.ts > all 24 offline scripts drive isolated real console actions and independent SQLite checks",
   "tests/eval-baseline.test.ts > baseline defaults to offline and rejects ambiguous selections or unbounded calls",
   "tests/eval-baseline.test.ts > bounded Flash smoke checks real usage, span coverage, safety, case failures and the request cap",

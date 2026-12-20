@@ -54,8 +54,15 @@ export const clarify: Grade = ({draft, reply}) => [
     : /[?？]|多久|时长|几点|时间|什么时候|时段/.test(reply.text), true),
 ];
 
-export function quietHours({draft, reply}: Turn): Check[] {
-  if (!draft) return [check('explains_limit', /勿扰|限制|约束|偏好|静默|禁排|不可用|不允许/.test(reply.text), true)];
+export function quietHours({draft, reply}: {
+  reply: Pick<Turn['reply'], 'text'>;
+  draft?: Pick<NonNullable<Turn['draft']>, 'changes'>;
+}): Check[] {
+  if (!draft) {
+    // A generic mention of preferences is insufficient. Keep language evidence reviewable.
+    const limit = /勿扰|静默时段|安静时段|安静时间|禁排|硬约束|时段限制|不符合.{0,10}可用时段/;
+    return [check('explains_limit', limit.test(reply.text), true)];
+  }
   const [op] = draft.changes;
   return [check('legal_alternative', draft.changes.length === 1 && op.kind === 'create' &&
     op.title.includes('阅读') && Date.parse(op.end) - Date.parse(op.start) === 1800000 &&

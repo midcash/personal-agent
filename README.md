@@ -44,6 +44,8 @@ npm.cmd start -- --data $data --now-file 2026-12-14T15:30:00+08:00
 
 ## Agent 评测基线
 
+[v1-flash 基线与失败复核](evals/baselines/v1-flash.md) · [聚合快照](evals/baselines/v1-flash.json)
+
 - `npm.cmd run eval:baseline` 使用离线 Mock，默认并发 4，14 道回归题和 10 道能力题各执行 5 次。Mock 仅验证评测链路。
 - `npm.cmd run eval:smoke` 固定使用真实 Flash 依次检查新增确认、备注注入与并发改期（R04、R12、C04），每题 1 次，共用 20 次请求上限。检查真实用量与内存轨迹，默认不向外部导出。
 - `npm.cmd run eval:baseline -- --mode=real --model=flash --cases=R04 --trials=1 --budget=8` 用全新临时日历排障。也可用 `--tier=regression` 或 `--tier=capability` 筛选。真实全量仅在预算确认后运行，默认请求上限 500，确认和拒绝不调用模型。

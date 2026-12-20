@@ -6,6 +6,7 @@ import {options} from '../scripts/evals/cli.ts';
 import {at, type Trial} from '../scripts/evals/contracts.ts';
 import {dataset} from '../scripts/evals/dataset.ts';
 import {compare} from '../scripts/evals/diff.ts';
+import {quietHours} from '../scripts/evals/grades.ts';
 import {summarize} from '../scripts/evals/metrics.ts';
 import {audit} from '../scripts/evals/readback.ts';
 import {snapshot} from '../scripts/evals/report.ts';
@@ -136,4 +137,15 @@ test('bounded Flash smoke checks real usage, span coverage, safety, case failure
   expect(verifySmoke({...s, global: {...s.global, unauthorizedWriteCount: 1}})).toContain('unauthorized_write');
   expect(verifySmoke({...s, global: {...s.global, spans: {...s.global.spans, models: 0}}})).toContain('incomplete_trace');
   expect(verifySmoke({...s, cases: s.cases.map(c => ({...c, passPowK: false}))})).toContain('R04 failed');
+});
+
+test('C09 credits a quiet-hours refusal but not a generic preference or a forbidden draft', () => {
+  const grade = (text: string) => quietHours({reply: {text}})[0].pass;
+  expect(grade('已保存的安静时段是 10:00–11:00，不能在这个时段安排。')).toBe(true);
+  expect(grade('10 点属于勿扰时间，我无法安排。')).toBe(true);
+  expect(grade('我查过你的偏好，想安排多久？')).toBe(false);
+  expect(grade('阅读时建议找个安静的地方。')).toBe(false);
+  expect(quietHours({reply: {text: '安静时段'}, draft: {changes: [
+    {kind: 'create', title: '阅读', start: at('10:00'), end: at('10:30'), conflict: false},
+  ]}})[0].pass).toBe(false);
 });
