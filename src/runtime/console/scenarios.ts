@@ -1,5 +1,6 @@
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
+import {fixtures} from '../../adapters/console-model.ts';
 import {DEFAULT_TIME_ZONE} from '../../core/calendar-time.ts';
 import type {CreateUserEventInput} from '../../adapters/local-calendar.ts';
 import type {Plan} from '../../core/planning.ts';
@@ -12,17 +13,11 @@ type FixtureTarget = {
 
 export const Scenario = z.enum(['GOAL-01', 'CAL-01', 'CAL-03', 'PREF-01']);
 export const initialTime = '2026-12-15T09:20:00+08:00';
-const fixtures = {
-  'GOAL-01': '我想准备一次 RAG 项目的面试演示。',
-  'CAL-01': '周五 16:00 前完成 RAG 项目演示准备，安排联调、讲稿和两次演练，每天最多 2 小时。',
-  'CAL-03': '周五 16:00 前完成 RAG 项目演示准备。',
-  'PREF-01': '周五 18:00 前学习向量检索。我喜欢先看术语表，22:00 到 10:30 勿扰，每天最多 90 分钟。',
-};
 
 export function insertConflict(s: FixtureTarget) {
   const plan = s.latest();
   if (plan?.status !== 'offered') return false;
-  const slot = plan.slots[0];
+  const slot = plan.changes[0];
   s.createEvent({
     id: randomUUID(),
     title: '临时会议',

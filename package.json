@@ -16,6 +16,7 @@
     "test:inventory": "node scripts/check-tests.ts --update",
     "check:docs": "node scripts/check-docs.ts",
     "check": "node scripts/check.ts && npm run build:console",
+    "check:ui": "npm run build:console && node scripts/check-ui.ts",
     "check:real": "node scripts/check-real.ts",
     "check:planning-real": "node scripts/check-planning-real.ts",
     "start": "node src/runtime/server.ts",

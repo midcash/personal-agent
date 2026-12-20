@@ -1,6 +1,6 @@
 import {useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent, type RefObject} from 'react';
 import {ChevronLeft, ChevronRight, Lock, LockOpen, Pencil, Plus, RotateCcw, Trash2, X} from 'lucide-react';
-import type {LocalEvent, SessionState} from '../core/console-contracts.ts';
+import type {LocalEvent, Proposal, SessionState} from '../core/console-contracts.ts';
 import {request, dateOf, hm, short, weekday, type Mutate} from './api.ts';
 
 const labels = {blue: 'Agent 排期', green: '待确认', grey: '个人日程', red: '冲突', yellow: '未决'};
@@ -17,35 +17,35 @@ export type Focus = {start: string; title?: string; eventId?: string};
 export type PaneProps = {state: SessionState; mutate: Mutate; busy: boolean; focus: Focus | null};
 const minutes = (iso: string) => Number(iso.slice(11, 13)) * 60 + Number(iso.slice(14, 16));
 
-function blocks(state: SessionState): Block[] {
-  const pending = state.plans.flatMap(p => p.slots.filter(t => t.status === 'pending'));
-  const items: Block[] = state.calendar.events.map(event => ({
+export function blocks(events: LocalEvent[], plan?: Proposal): Block[] {
+  const items: Block[] = events.map(event => ({
     id: event.id,
     title: event.title,
     start: event.start,
     end: event.end,
-    color:
-      event.source === 'user'
-        ? 'grey'
-        : pending.some(t => t.start === event.start && t.title === event.title)
-          ? 'yellow'
-          : 'blue',
+    color: event.source === 'user' ? 'grey' : 'blue',
     event,
   }));
-  for (const plan of state.plans) {
-    plan.slots.forEach((t, i) => {
-      if (
-        plan.status === 'offered' ||
-        (t.status === 'pending' && !items.some(e => e.color === 'yellow' && e.start === t.start && e.title === t.title))
-      ) {
-        items.push({
-          ...t,
-          id: plan.id + i,
-          color: t.status === 'pending' ? 'yellow' : t.conflict ? 'red' : 'green',
-        });
+  if (!plan || (plan.status !== 'offered' && plan.status !== 'unresolved')) return items;
+  plan.changes.forEach((change, index) => {
+    const {title, start, end} = change;
+    if (plan.status === 'unresolved') {
+      // A lost receipt can leave a visible event. Mark the possible match as pending, never verified.
+      const match = items.find(({event}) => event && event.title === title && event.start === start && event.end === end &&
+        (change.kind === 'update'
+          ? event.id === change.id && event.version === change.expectedVersion + 1
+          : event.source === 'agent' && (!change.eventId || event.id === change.eventId)));
+      if (match) {
+        match.color = 'yellow';
+        return;
       }
+    }
+    items.push({
+      id: plan.id + '-' + index,
+      title, start, end,
+      color: plan.status === 'unresolved' ? 'yellow' : change.conflict ? 'red' : 'green',
     });
-  }
+  });
   return items;
 }
 
@@ -289,7 +289,7 @@ export function Calendar({state, mutate, busy, focus}: PaneProps) {
   const [unit, setUnit] = useState(60);
   const [auto, setAuto] = useState(7);
   const count = view || auto;
-  const items = blocks(state);
+  const items = blocks(state.calendar.events, state.plans.at(-1));
   const active = items.find(e => e.id === selected);
   const ticket = useRef(0);
 
@@ -364,13 +364,15 @@ export function Calendar({state, mutate, busy, focus}: PaneProps) {
 
   function move(offset: number) {
     select('');
+    // Even when today's anchor is unchanged, supersede an in-flight page request.
+    const base = offset === 0 ? today : anchor;
     fetchDays(
       ticket,
-      anchor,
+      base,
       count,
       offset,
       days => {
-        setAnchor(days[0]);
+        setAnchor(offset === 0 ? today : days[0]);
         setWeek(days);
         setError('');
       },
@@ -431,10 +433,7 @@ export function Calendar({state, mutate, busy, focus}: PaneProps) {
         </button>
         <button
           className="outline"
-          onClick={() => {
-            setAnchor(today);
-            select('');
-          }}
+          onClick={() => move(0)}
         >
           今天
         </button>

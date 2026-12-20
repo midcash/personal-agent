@@ -16,6 +16,7 @@ import {configureModels, type ConfiguredModels, type ModelOptions} from '../adap
 import {openControlPlaneStore, type ControlPlaneStore} from '../adapters/sqlite-store.ts';
 import {createTelemetry, type TelemetryRuntime} from '../adapters/telemetry.ts';
 import {createFoundationExtension} from '../control-plane/foundation-agent.ts';
+import {AgentRuntime} from '../control-plane/native-agent.ts';
 
 class LocalSqliteRuntimeAdapter implements DurableRuntimeAdapter {
   private readonly sessionDbPath: string;
@@ -42,6 +43,7 @@ export interface ChronoMindHost {
   readonly dataDir: string;
   readonly mode: HostOptions['mode'];
   readonly harness: Harness;
+  readonly agentRuntime: AgentRuntime;
   readonly store: ControlPlaneStore;
   readonly telemetry: TelemetryRuntime;
   readonly models: ConfiguredModels;
@@ -142,13 +144,18 @@ export async function startChronoMindHost(
     });
     cleanup.push(() => telemetry.shutdown());
     const tracer = telemetry.mode === 'noop' ? undefined : telemetry.tracer;
-    const configuredModels = configureModels(offline, () => {
+    const agentRuntime = new AgentRuntime();
+    const configuredModels = configureModels(offline, model => {
+      const onUsage = agentRuntime.reserveRequest(deps.modelOptions?.boundedPlanning === true);
+      deps.modelOptions?.beforeModelCall?.(model);
       counts.model++;
+      return onUsage;
     }, env, tracer, deps.modelOptions);
 
     const extension = createFoundationExtension({now});
     const registry = createRegistry();
     registry.install(extension);
+    registry.install(agentRuntime.extension);
 
     const runtimeAdapter: DurableRuntimeAdapter =
       deps.runtimeAdapter ?? new LocalSqliteRuntimeAdapter(path.join(dataDir, 'session.sqlite'));
@@ -160,7 +167,10 @@ export async function startChronoMindHost(
         models: configuredModels.models,
         registry,
         now,
-        settings: {retry: {maxRetries: 0}, toolExecution: 'sequential'},
+        settings: {
+          extensions: [extension], retry: {maxRetries: 0}, toolExecution: 'sequential',
+          compaction: {enabled: true, backgroundTokens: 0},
+        },
       },
       ctx,
     );
@@ -174,6 +184,7 @@ export async function startChronoMindHost(
       dataDir,
       mode: options.mode,
       harness,
+      agentRuntime,
       store,
       telemetry,
       models: configuredModels,

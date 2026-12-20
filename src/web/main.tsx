@@ -1,15 +1,15 @@
 import {useEffect, useEffectEvent, useRef, useState, type CSSProperties} from 'react';
 import {createRoot} from 'react-dom/client';
-import {ArrowUp, Box, ChevronDown, ChevronRight, Clock, PanelLeft, PanelRight, Plus, Settings, Sparkles} from 'lucide-react';
-import type {ModelMode, Proposal, SessionState, Summary} from '../core/console-contracts.ts';
-import {hm, request, short, weekday, type Mutate} from './api.ts';
+import {ArrowUp, Box, ChevronDown, ChevronRight, Clock, PanelLeft, PanelRight, Plus, Settings} from 'lucide-react';
+import type {ModelMode, SessionState, Summary} from '../core/console-contracts.ts';
+import {hm, request, type Mutate} from './api.ts';
+import {ProposalCard, ExecutionSummary, status} from './proposal.tsx';
 import type {Focus} from './calendar.tsx';
 import {Workspace} from './workspace.tsx';
 import {Preferences, ClockMenu, useAppearance} from './preferences.tsx';
 import './workbench.css';
 
-const status = {offered:'等待确认',invalid:'已失效',writing:'写入中',unresolved:'结果未决',
-  partial:'部分写入',failed:'写入失败',closed:'已结案',done:'已核对'};
+const examples = ['明天忙吗？','明天下午安排一小时阅读','把阅读挪到后天下午'];
 const models = {mock:'Mock',flash:'DeepSeek Flash',pro:'DeepSeek Pro'};
 
 function Mark({size}:{size:number}) {
@@ -18,54 +18,6 @@ function Mark({size}:{size:number}) {
     <path d="M20.8 10a9.3 9.3 0 1 1-7-7.1M11.8 6.8v5.3l3.8 2.3"/>
     <path fill="currentColor" stroke="none" d="M19 0q.6 4.3 5 5-4.5.6-5 5-.7-4.4-5-5 4.3-.7 5-5"/>
   </svg>;
-}
-
-function duration(plan:Proposal) {
-  const minutes = plan.slots.reduce((n,t)=>n+t.minutes,0);
-  return [minutes>=60 ? Math.floor(minutes/60)+' 小时' : '', minutes%60 ? minutes%60+' 分钟' : ''].filter(Boolean).join(' ');
-}
-
-// A replacement proposal explains why. A first offer summarizes the plan.
-function planIntro(plan:Proposal, reason:string) {
-  if (reason) return reason;
-  const first = plan.slots[0], last = plan.slots.at(-1)!;
-  const end = weekday(last.end)+' '+hm(last.end);
-  const due = short(plan.deadline)+' '+hm(plan.deadline);
-  const summary = plan.slots.length===1 ? '已为「'+first.title+'」预留 '+duration(plan)+'。' :
-    '先安排「'+first.title+'」，最后是「'+last.title+'」。预计'+end+'完成。';
-  return summary+'截止时间是 '+due+'。';
-}
-
-function ProposalCard({plan, busy, mutate, focus}: {
-  plan: Proposal; busy: boolean; mutate: Mutate; focus: (slot: Focus)=>void;
-}) {
-  function decide(action: 'confirm'|'reject') {
-    void mutate('/actions',{action,version:plan.version,proposalId:plan.id,eventId:crypto.randomUUID()});
-  }
-  if (plan.status==='invalid') return <details className="history">
-    <summary>提案 v{plan.version} · 已失效</summary>
-    {plan.slots.map(t=><div key={t.start}>{short(t.start)} {hm(t.start)}{'\u3000'}{t.title}</div>)}</details>;
-  const waiting = plan.status==='offered';
-  return <section className="proposal">
-    <details className="plan-detail">
-      <summary className="row between" title="展开产出与约束"><h3 className="row">排期提案 <span className="badge">· v{plan.version}</span><ChevronDown size={13}/></h3>
-        <span className="badge">{plan.slots.length} 项 · {duration(plan)}</span></summary>
-      <div className="outputs">
-        {plan.slots.map(t=><div key={t.start}>{short(t.start)} {t.title} → {t.output}</div>)}
-        <div>截止 {short(plan.deadline)} {hm(plan.deadline)} · 每日 {plan.preferences.dailyCapMinutes} 分钟</div>
-        <div>勿扰 {plan.preferences.quietHours.start} 至 {plan.preferences.quietHours.end} · 缓冲 {plan.preferences.bufferMinutes} 分钟</div>
-      </div>
-    </details>
-    {plan.slots.map(t=><button key={t.start} onClick={()=>focus({start:t.start,title:t.title,eventId:t.eventId})}
-      title={short(t.start)+' '+t.title+' → '+t.output} className={'task '+(t.conflict?'red':t.status==='verified'?'blue':waiting?'green':t.status==='pending'?'yellow':'grey')}>
-      <span className="cut">{t.title}</span><time>{weekday(t.start)}{'\u3000'}{hm(t.start)} – {hm(t.end)}</time>
-    </button>)}
-    <footer className="row"><small>{waiting?'仅预览，尚未写入':status[plan.status]}</small>
-      {waiting && <><button disabled={busy} className="action outline" onClick={()=>decide('reject')}>拒绝</button>
-      <button disabled={busy} className="action primary" onClick={()=>decide('confirm')}>确认安排</button></>}
-      {plan.status==='unresolved' && <button disabled={busy} className="action outline"
-        onClick={()=>mutate('/messages',{eventId:crypto.randomUUID(),text:'查看排期'})}>核对日历</button>}</footer>
-  </section>;
 }
 
 function App() {
@@ -182,7 +134,11 @@ function App() {
   async function send(text:string) {
     if(!text.trim()||busy)return;
     const result = await mutate('/messages',{text,eventId:crypto.randomUUID()});
-    if(result){updateDraft('');if(result.status==='offered')setFocus({start:result.plans.at(-1)!.slots[0].start})}
+    if(result){
+      updateDraft('');
+      const offer=result.plans.at(-1);
+      if(offer?.status==='offered' && offer.id!==plan?.id) setFocus({start:offer.changes[0].start});
+    }
   }
   function switchModel(next:ModelMode) {
     if (state!.mode === 'personal') {
@@ -198,11 +154,12 @@ function App() {
   }
   const toggle = <button className="icon" aria-label="切换会话列表" onClick={()=>collapse(!collapsed)}><PanelLeft/></button>;
   const hint = busy?'正在处理…':state.modelError?state.modelError:plan?.status==='offered'?
-    state.now>=plan.deadline?'截止时间已过，确认时将复核':
-    state.now>plan.slots[0].start?'原时段已过，确认时将重新排期':
-    plan.slots.some(t=>t.conflict)?'有时段冲突，确认时将重新检查':'有 1 份提案等待确认':
-    plan && plan.status!=='invalid'?status[plan.status]+' · 本地日历':
-    state.model==='mock'?'Mock 使用预设任务，支持指定日期与时间':'真实模型 · 写入本地持久化日历';
+    plan.deadline && state.now>=plan.deadline?'截止时间已过，确认时将复核':
+    plan.changes.some(t=>state.now>t.start)?'原时段已过，请重新规划':
+    plan.changes.some(t=>t.conflict)?'有冲突，确认时将复核':'有 1 份草案等待确认':
+    plan ? status[plan.status]+' · 本地日历':
+    state.model==='mock'?'Mock 只支持预设示例':'真实模型 · 确认后写入本地日历';
+  const cardProps = {busy,mutate,focus:locate,modelError:state.modelError};
   return <div id="frame" style={{'--density':density} as CSSProperties}>
   <div id="app" className={collapsed?'narrow':''}>
     {error && <div id="toast" role="alert">{error}</div>}
@@ -222,7 +179,7 @@ function App() {
         {list.map(item=><button key={item.id} className={'session '+(state.id===item.id?'active':'')}
           disabled={busy} onClick={()=>open(item.id)} title={item.title}><span className="cut">{item.title}</span>
           <small className="push">{hm(item.updated)}</small>
-          {item.status && ['offered','unresolved','partial','failed'].includes(item.status) && <i className="point"/>}
+          {item.status && ['offered','suspended','unresolved','failed'].includes(item.status) && <i className="point"/>}
         </button>)}</div></>}
       {state.mode==='personal' && <div className="scroll sessions"/>}
       <footer className="row foot"><button onClick={()=>setSettings(true)} aria-label="设置"><Settings/><span className="wide-only">设置</span></button>
@@ -240,24 +197,36 @@ function App() {
           {full && <button className="icon" aria-label="展开工作区" onClick={()=>hidePanel(false)}><PanelRight/></button>}
         </header>
         <div className="scroll" id="dialogue" ref={log}><div className="inner" id="log">
-          {!state.messages.length && <div className="blank"><Mark size={38}/><h2>想安排什么？</h2>
-            <p>输入目标和截止时间，或从下面的示例开始。</p>
-            {['后天 18:00 前完成 RAG 项目演示','明天 18:00 前学习向量检索，先整理术语表'].map(t=>
+          {!state.messages.length && !plan && <div className="blank"><Mark size={38}/><h2>想安排什么？</h2>
+            <p>{state.model==='mock'?'Mock 使用预设示例，可先安排阅读再尝试改期。':'查日程、安排时间，或聊聊你的计划。'}</p>
+            {examples.map(t=>
               <button key={t} onClick={()=>updateDraft(t)}>{t}<ChevronRight size={14}/></button>)}</div>}
           {state.messages.map((m,i)=>{
             const p = state.plans.find(x=>x.id===m.proposal);
             const repeated = p && state.messages.slice(i+1).some(next=>next.proposal===p.id);
             return <div key={m.runId} data-run-id={m.runId}><div className="bubble">{m.user}</div>
               <div className="answer"><div className="row agent"><Mark size={21}/> ChronoMind</div>
-                <details className="trace"><summary><Sparkles size={14}/>{p?'已完成规划 · '+p.slots.length+' 项任务':m.verified?'已核对 '+m.verified+' 项':'执行摘要'} · {state.scenario&&i===0?'示例':m.elapsedMs+' ms'} <ChevronRight size={13}/></summary>
-                  <div className="trace-line">{state.scenario?state.scenario+' · ':''}{m.model||'本地处理'} · {m.elapsedMs} ms · 创建请求 {m.writes} 次 · 已核对 {m.verified} 项</div></details>
-                {(p||m.text) && <p>{p?planIntro(p,m.text):m.text}</p>}
-                {p && !repeated && <ProposalCard plan={p} busy={busy} mutate={mutate} focus={locate}/>}
+                <ExecutionSummary message={m} scenario={i===0?state.scenario:undefined}/>
+                {m.text && <p>{m.text}</p>}
+                {m.proposal && !p && <small>历史提案仅供查看，无法执行。</small>}
+                {p && !repeated && <>
+                  {m.text!==p.summary && <p>{p.summary}</p>}
+                  <ProposalCard plan={p} latest={plan?.id===p.id} {...cardProps}/>
+                </>}
               </div></div>;
           })}
+          {plan && !state.messages.some(m=>m.proposal===plan.id) && <div className="answer">
+            <p>{plan.summary}</p><ProposalCard plan={plan} latest {...cardProps}/>
+          </div>}
         </div></div>
         <div className="inner compose">
-          <div className="row strip" aria-live="polite"><Clock size={14}/>{hint}</div>
+          <div className="row strip" aria-live="polite"><Clock size={14}/>{hint}
+            {state.model==='mock' && <label className="row model push">示例<ChevronDown size={13}/>
+              <select aria-label="Mock 示例" disabled={busy} value="" onChange={e=>updateDraft(e.target.value)}>
+                <option disabled value="">填入示例</option>
+                {examples.map(text=><option key={text}>{text}</option>)}
+              </select></label>}
+          </div>
           <form className="composer" onSubmit={e=>{e.preventDefault();void send(draft)}}>
             <textarea rows={2} maxLength={2000} aria-label="发送消息" value={draft} onChange={e=>updateDraft(e.target.value)}
               onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();void send(draft)}}}

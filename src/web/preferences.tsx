@@ -54,38 +54,32 @@ export function ClockMenu(props:Tools) {
   </div>;
 }
 
-function ScheduleSettings({state,mutate,busy}:Tools) {
-  const prefs=state.preferences;
-  const [quiet,setQuiet]=useState(prefs.quietHours);
+export function ProfileSettings({preferences:prefs,soft,mutate,busy}:
+  Pick<SessionState,'preferences'|'soft'> & Pick<Tools,'mutate'|'busy'>) {
   const [saved,setSaved]=useState(false);
-  const minutes=(s:string)=>Number(s.slice(0,2))*60+Number(s.slice(3));
-  const diff=(minutes(quiet.end)-minutes(quiet.start)+1440)%1440;
-  return <form onChange={()=>setSaved(false)} onSubmit={async e=>{
-    e.preventDefault();
-    const form=new FormData(e.currentTarget);
-    const result=await mutate('/preferences',{
-      quietHours:quiet,dailyCapMinutes:Number(form.get('cap')),bufferMinutes:Number(form.get('gap')),
-      notes:String(form.get('notes')).split('\n').map(x=>x.trim()).filter(Boolean),
-    },'PATCH');
-    setSaved(!!result);
-  }}>
-    <p>仅适用于「{state.title}」。确认提案时会重新核对硬性约束。</p>
-    <h2 className="section">时间约束</h2>
-    <div className="setting-row"><Clock/><div><b>勿扰时段</b><small>{!diff?'起止时间不能相同':
-      (quiet.end<quiet.start?'次日结束，':'')+'共 '+Math.floor(diff/60)+' 小时 '+diff%60+' 分钟'}</small></div>
-      <div className="row wrap"><input type="time" required aria-label="勿扰开始" value={quiet.start}
-        onChange={e=>setQuiet({...quiet,start:e.target.value})}/>至
-        <input type="time" required aria-label="勿扰结束" value={quiet.end}
-          onChange={e=>setQuiet({...quiet,end:e.target.value})}/></div></div>
-    <div className="setting-row"><SlidersHorizontal/><div><b>每日上限</b><small>每天最多安排的任务时长</small></div>
-      <input type="number" required aria-label="每日上限" name="cap" min={30} max={480} defaultValue={prefs.dailyCapMinutes}/> 分钟</div>
-    <div className="setting-row"><Clock/><div><b>任务缓冲</b><small>相邻任务的最短间隔</small></div>
-      <input type="number" required aria-label="任务缓冲" name="gap" min={0} max={60} defaultValue={prefs.bufferMinutes}/> 分钟</div>
-    <h2 className="section">软偏好</h2>
-    <textarea className="field" name="notes" aria-label="软偏好" placeholder="每行一条，例如先整理术语表" rows={4} defaultValue={state.soft.join('\n')}/>
-    <div className="row setting-row"><button className="action primary" disabled={!diff||busy}>保存偏好</button>
-      <small role="status">{saved?'已保存':'最多 20 条，每条 200 字'}</small></div>
-  </form>;
+  const period=({start,end}:{start:string;end:string})=>start+' – '+end;
+  return <>
+    <p>助手规划日程时会参考你的偏好。留空即可从当前对话开始。</p>
+    <form onChange={()=>setSaved(false)} onSubmit={async e=>{
+      e.preventDefault();
+      const form=new FormData(e.currentTarget);
+      const notes=String(form.get('notes')).split('\n').map(x=>x.trim()).filter(Boolean);
+      setSaved(!!await mutate('/preferences',{notes},'PATCH'));
+    }}>
+      <h2 className="section">软偏好</h2>
+      <textarea className="field" name="notes" aria-label="软偏好" placeholder="每行一条，例如我更喜欢在上午阅读"
+        rows={4} defaultValue={soft.join('\n')} disabled={busy}/>
+      <div className="row setting-row"><button className="action primary" disabled={busy}>保存偏好</button>
+        <small role="status">{saved?'已保存':'最多 20 条，每条 200 字'}</small></div>
+    </form>
+    {prefs && <>
+      <h2 className="section">已保存的时间约束（只读）</h2>
+      <p>{prefs.timeZone === 'Etc/GMT-8' ? 'UTC+8' : prefs.timeZone} · 勿扰 {period(prefs.quietHours)}</p>
+      <p>深度工作 {prefs.deepWorkWindows.map(period).join('、')}</p>
+      {prefs.lightWindows.length>0 && <p>轻量任务 {prefs.lightWindows.map(period).join('、')}</p>}
+      <p>每日上限 {prefs.dailyCapMinutes} 分钟 · 每次 {prefs.slotMinMinutes} – {prefs.slotMaxMinutes} 分钟 · 缓冲 {prefs.bufferMinutes} 分钟</p>
+    </>}
+  </>;
 }
 
 function DeveloperTools(props:Props) {
@@ -96,7 +90,7 @@ function DeveloperTools(props:Props) {
     if (!value) return;
     if (kind==='repeat') setNotice('已重投上一条消息，消息 ID 保持不变。');
     else if (['conflict','old','duplicate'].includes(kind)) back();
-    else setNotice(kind==='none'?'已取消故障':'下一次创建日程时生效。');
+    else setNotice(kind==='none'?'已取消故障':'下一次确认写入时生效。');
   }
   return <>
     <p>当前会话 · {state.title}</p>
@@ -107,7 +101,7 @@ function DeveloperTools(props:Props) {
     <h2 className="section">异常注入</h2>
     <div className="row wrap">{[['conflict','插入冲突'],['repeat','同 ID 重投'],['duplicate','重复确认'],['old','旧提案测试']].map(([id,label])=>
       <button key={id} disabled={busy} className="outline" onClick={()=>inject(id)}>{label}</button>)}</div>
-    <div className="setting-row"><Wrench/><div><b>下一次日历创建</b><small>仅触发一次，诊断接口仍可读取实际模拟事件</small></div>
+    <div className="setting-row"><Wrench/><div><b>下一次日历写入</b><small>仅触发一次，诊断接口仍可读取实际模拟事件</small></div>
       <select aria-label="单次故障" disabled={busy} value={state.fault} onChange={e=>inject(e.target.value)}>
         <option value="none">正常</option><option value="reject">权限拒绝</option>
         <option value="lost">回执丢失</option><option value="lost-read">回执丢失且首次回读失败</option>
@@ -129,7 +123,8 @@ export function Preferences(props:Props) {
       {Object.entries(pages).map(([label,Icon])=><button key={label} onClick={()=>choose(label)}
         className={tab===label?'active':''}><Icon/>{label}</button>)}</nav>
     <div className="scroll" key={tab}><article><h1>{tab}</h1>
-      {tab==='排期偏好'?<ScheduleSettings {...props}/>:tab==='开发者工具'?<DeveloperTools {...props}/>:
+      {tab==='排期偏好'?<ProfileSettings preferences={props.state.preferences} soft={props.state.soft}
+        busy={props.busy} mutate={props.mutate}/>:tab==='开发者工具'?<DeveloperTools {...props}/>:
         tab==='模型与数据'?<>
           <div className="setting-row"><Database/><div><b>新会话默认模型</b>
             <small>{real?'选择 DeepSeek 后发送消息会产生真实调用，刷新恢复 Mock。':'未配置 DeepSeek，当前仅支持 Mock。'}</small></div>

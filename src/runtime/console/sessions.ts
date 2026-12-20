@@ -25,8 +25,7 @@ import type {
   Summary,
 } from '../../core/console-contracts.ts';
 import type {Replay} from '../../core/planning.ts';
-import type {PlanningInput, PlanningReply} from '../../core/planning-channel.ts';
-import {HardPreferencesSchema, SoftStyleMemorySchema} from '../../core/schemas.ts';
+import {DEFAULT_HARD_PREFERENCES, HardPreferencesSchema, SoftStyleMemorySchema} from '../../core/schemas.ts';
 import {createPlanningSession} from '../../control-plane/planning-session.ts';
 import {startChronoMindHost, type ChronoMindHost} from '../host.ts';
 import {initialTime, type Scenario} from './scenarios.ts';
@@ -38,6 +37,7 @@ export type Settings = {
   dataDir?: string;
   diagnostics?: boolean;
   exportTraces?: boolean;
+  beforeModelCall?: (model: string) => void;
 };
 
 export class ConsoleError extends Error {
@@ -60,7 +60,8 @@ export interface OpenSessionOptions {
   readonly updatedAt?: string;
 }
 
-const MODEL_UNAVAILABLE_MESSAGE = '模型配置不可用（缺少密钥或模型无效），本地日历仍可正常管理，修复配置或切换模型后可继续对话。';
+const MODEL_UNAVAILABLE_MESSAGE =
+  '模型配置不可用（缺少密钥或模型无效），本地日历仍可正常管理，修复配置或切换模型后可继续对话。';
 
 function isModelConfigError(message: string): boolean {
   return /^(Missing DEEPSEEK_API_KEY|DEEPSEEK_(FAST|STRONG)_MODEL=)/.test(message);
@@ -70,7 +71,6 @@ export async function openSession(options: OpenSessionOptions) {
   const {mode, settings, consoleStore, scenario} = options;
   let model = options.model;
   const id = options.id ?? randomUUID();
-  const owner = 'console';
   const sessionDir = join(options.dataDir, 'sessions', id);
   mkdirSync(sessionDir, {recursive: true});
 
@@ -84,10 +84,8 @@ export async function openSession(options: OpenSessionOptions) {
   const simulator = consoleCalendar(join(sessionDir, 'calendar.sqlite'), currentNowMs);
   const store = openControlPlaneStore(join(sessionDir, 'control-plane.sqlite'), {now: currentNowMs});
 
-  let answer: PlanningReply | undefined;
   let current: {runId: string; entries: Replay[]; span: Span} | undefined;
   let activeHost: ChronoMindHost | undefined;
-  let activeSession: ReturnType<typeof createPlanningSession> | undefined;
   let modelError: string | undefined;
   let replayCount = store.readReplay().length;
 
@@ -112,6 +110,8 @@ export async function openSession(options: OpenSessionOptions) {
     });
   }
 
+  const session = createPlanningSession({store, calendar: simulator.port, now: currentNowMs, onReplay});
+
   async function startModelRuntime(targetModel: ModelMode) {
     const hostMode = targetModel === 'mock' ? 'offline' : 'deepseek';
     const hostDir = join(sessionDir, hostMode === 'offline' ? 'host-offline' : 'host-deepseek');
@@ -123,25 +123,13 @@ export async function openSession(options: OpenSessionOptions) {
         telemetryMode: settings.exportTraces && targetModel !== 'mock' ? 'auto' : 'memory',
         modelOptions: {
           offlineResponse: planningFixture,
+          beforeModelCall: targetModel === 'mock' ? undefined : settings.beforeModelCall,
           boundedPlanning: true,
           parentContext: () => (current ? trace.setSpan(ROOT_CONTEXT, current.span) : undefined),
         },
       },
     );
-    const planningSession = createPlanningSession({
-      ...host,
-      store,
-      owner,
-      calendar: simulator.port,
-      onReplay,
-      async respond(reply) {
-        answer = reply;
-      },
-      get fastModel() {
-        return model === 'pro' ? host.strongModel : host.fastModel;
-      },
-    });
-    return {host, planningSession};
+    return host;
   }
 
   async function release(removeFiles = false) {
@@ -156,9 +144,7 @@ export async function openSession(options: OpenSessionOptions) {
 
   const allowDegrade = Boolean(options.id) || mode === 'personal';
   try {
-    const runtime = await startModelRuntime(model);
-    activeHost = runtime.host;
-    activeSession = runtime.planningSession;
+    activeHost = await startModelRuntime(model);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     settings.log({operation: 'session_start_failed', sessionId: id, error: message, degraded: allowDegrade});
@@ -219,7 +205,7 @@ export async function openSession(options: OpenSessionOptions) {
       id,
       model,
       updated,
-      title: plan?.goal.goal ?? messages[0]?.user.slice(0, 32) ?? (mode === 'personal' ? '我的日程' : '新会话'),
+      title: plan?.summary ?? messages[0]?.user.slice(0, 32) ?? (mode === 'personal' ? '我的日程' : '新会话'),
       status: plan?.status,
     };
   }
@@ -253,20 +239,27 @@ export async function openSession(options: OpenSessionOptions) {
 
   function snapshot(overlaps?: string[]): SessionState {
     const events = agenda();
-    const plans = store.listPlans().map(({id: planId, version, goal, deadline, preferences, status, slots}) => ({
-      id: planId,
-      version,
-      goal,
-      deadline,
-      preferences,
-      status,
-      slots: slots.map(({key: _key, ...slot}) => ({
-        ...slot,
-        conflict:
-          status === 'offered' &&
-          events.events.some(e => instant(e.start) < instant(slot.end) && instant(e.end) > instant(slot.start)),
-      })),
-    }));
+    const plans = store.listPlans().map(plan => {
+      const {id, version, summary, deadline, status, changes} = plan;
+      const moved = new Set(changes.flatMap(c => (c.kind === 'update' ? [c.id] : [])));
+      return {
+        id,
+        version,
+        summary,
+        deadline,
+        status,
+        changes: changes.map((c, i) => ({
+          ...c,
+          before: plan.before[i] ?? undefined,
+          eventId: plan.eventIds?.[i],
+          conflict:
+            status === 'offered' &&
+            events.events.some(
+              e => !moved.has(e.id) && instant(e.start) < instant(c.end) && instant(e.end) > instant(c.start),
+            ),
+        })),
+      };
+    });
     const base: SessionState = {
       ...summary(),
       mode,
@@ -289,42 +282,49 @@ export async function openSession(options: OpenSessionOptions) {
   }
 
   async function deliver(input: string | Decision, eventId: string) {
-    if (!activeHost || !activeSession) {
+    if (!activeHost && typeof input === 'string') {
       throw new ConsoleError(modelError ?? MODEL_UNAVAILABLE_MESSAGE, 503);
     }
     const host = activeHost;
-    const session = activeSession;
-    const event: PlanningInput =
-      typeof input === 'string'
-        ? {eventId, senderId: owner, kind: 'text', text: input}
-        : {eventId, senderId: owner, kind: 'decision', decision: input};
+    const kind = typeof input === 'string' ? 'text' : 'decision';
     const runId = randomUUID();
     const entries: Replay[] = [];
-    const span = host.telemetry.tracer.startSpan('console.' + event.kind, {
+    const span = (host?.telemetry.tracer ?? trace.getTracer('console')).startSpan('console.' + kind, {
       attributes: {'session.id': id, 'chronomind.run_id': runId, 'chronomind.model_mode': model},
     });
     const traceId = span.spanContext().traceId;
     const offset = replayCount;
     current = {runId, entries, span};
     const start = performance.now();
-    settings.log({sessionId: id, runId, traceId, operation: event.kind, model});
+    settings.log({sessionId: id, runId, traceId, operation: kind, model});
     try {
-      await session.receive(event);
-      const reply = answer;
+      const reply = await session.receive(
+        input,
+        eventId,
+        host && {
+          harness: host.harness,
+          agentRuntime: host.agentRuntime,
+          mode: host.mode,
+          model: model === 'pro' ? host.strongModel : host.fastModel,
+        },
+      );
       const plan = store.latestPlan();
       const result: Exchange = {
         runId,
         user:
           typeof input === 'string'
             ? input
-            : (input.action === 'confirm' ? '确认' : '拒绝') + '安排 v' + input.version,
-        text: reply?.kind === 'proposal' ? reply.reason : reply?.text ?? '',
-        proposal: reply?.kind === 'proposal' ? reply.plan.id : undefined,
+            : {confirm: '确认', reject: '拒绝', verify: '复核', close: '人工结案'}[input.action] +
+              '安排 v' +
+              input.version,
+        text: reply?.text ?? '',
+        proposal: reply?.proposal,
+        tools: entries.flatMap(e => (e.operation === 'tool' && e.outcome ? [e.outcome] : [])),
         elapsedMs: Math.round(performance.now() - start),
-        writes: entries.filter(r => r.operation === 'create').length,
+        writes: entries.filter(r => r.operation === 'write').length,
         verified: entries.filter(r => r.operation === 'readback' && r.outcome === 'verified').length,
         model: entries.find(r => r.usage)?.usage?.model,
-        outcome: reply ? entries.at(-1)?.operation ?? 'reply' : 'duplicate',
+        outcome: reply ? (entries.at(-1)?.operation ?? 'reply') : 'duplicate',
       };
       const record = {summary: result, traceId, offset, count: entries.length};
       if (reply) {
@@ -365,9 +365,8 @@ export async function openSession(options: OpenSessionOptions) {
       span.setStatus({code: SpanStatusCode.ERROR});
       throw error;
     } finally {
-      answer = undefined;
       span.end();
-      host.telemetry.resetMemorySpans();
+      host?.telemetry.resetMemorySpans();
       current = undefined;
     }
   }
@@ -392,13 +391,10 @@ export async function openSession(options: OpenSessionOptions) {
         throw new ConsoleError('切换模型失败，请检查本地配置。', 503);
       }
       const oldHost = activeHost;
-      const oldSession = activeSession;
       model = next;
-      activeHost = nextRuntime.host;
-      activeSession = nextRuntime.planningSession;
+      activeHost = nextRuntime;
       modelError = undefined;
       try {
-        await oldSession?.idle();
         await oldHost?.close();
       } catch (cleanup) {
         settings.log({operation: 'old_host_cleanup_failed', sessionId: id, error: String(cleanup)});
@@ -451,7 +447,8 @@ export async function openSession(options: OpenSessionOptions) {
       if (kind === 'repeat' && lastEvent) return deliver(lastEvent.input, lastEvent.eventId);
       if (kind === 'duplicate' && lastConfirmation) return deliver(lastConfirmation, randomUUID());
       const old = store.listPlans().find(p => p.status === 'invalid');
-      if (kind === 'old' && old) return deliver({proposalId: old.id, version: old.version, action: 'confirm'}, randomUUID());
+      if (kind === 'old' && old)
+        return deliver({proposalId: old.id, version: old.version, action: 'confirm'}, randomUUID());
       throw new ConsoleError('当前会话还没有对应的历史操作');
     },
     setTime(change: number | string) {
@@ -461,7 +458,7 @@ export async function openSession(options: OpenSessionOptions) {
           typeof change === 'number'
             ? currentNowMs() + change * 60_000
             : change === 'expired'
-              ? instant(store.latestPlan()?.deadline) + 60_000
+              ? instant(store.latestPlan()?.deadline ?? store.latestPlan()?.changes[0]?.start) + 60_000
               : instant(change);
         const date = nowInDefaultZone(value);
         if (date < '1900' || date >= '2200') throw new Error();
@@ -472,9 +469,12 @@ export async function openSession(options: OpenSessionOptions) {
       touch();
     },
     preferences(patch: object, notes: string[]) {
-      const hard = HardPreferencesSchema.parse({...store.getHardPreferences(), ...patch});
       const soft = SoftStyleMemorySchema.parse({notes, updatedAt: now()});
-      store.saveHardPreferences(hard);
+      if (Object.keys(patch).length) {
+        const existing = store.getHardPreferences();
+        if (!existing && mode !== 'dev') throw new ConsoleError('新用户只支持保存个人偏好备注。');
+        store.saveHardPreferences(HardPreferencesSchema.parse({...(existing ?? DEFAULT_HARD_PREFERENCES), ...patch}));
+      }
       store.saveSoftStyleMemory(soft);
       touch();
     },
@@ -482,7 +482,6 @@ export async function openSession(options: OpenSessionOptions) {
     async close(closeOptions: {removeFiles?: boolean} = {}) {
       closed = true;
       await queue;
-      await activeSession?.idle();
       await release(closeOptions.removeFiles);
     },
   };

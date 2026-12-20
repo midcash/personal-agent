@@ -1,26 +1,18 @@
 import assert from 'node:assert/strict';
 import {describe, expectTypeOf, test} from 'vitest';
-import type {PlanningInput} from '../src/core/planning-channel.ts';
-import {nowInDefaultZone} from '../src/core/calendar-time.ts';
+import type {Decision} from '../src/core/console-contracts.ts';
 import {
   CalendarEventSchema,
   DEFAULT_HARD_PREFERENCES,
   HardPreferencesSchema,
   SoftStyleMemorySchema,
 } from '../src/core/schemas.ts';
-import {MemoryCalendar} from './memory-calendar.ts';
 
 describe('core zod schemas', () => {
   test('requires the payload associated with each kind of planning input', () => {
-    type Base = Pick<PlanningInput, 'eventId' | 'senderId'>;
-    type Decision = {action: 'confirm'; proposalId: string; version: number};
-    expectTypeOf<Base & {kind: 'decision'}>().not.toExtend<PlanningInput>();
-    expectTypeOf<Base & {kind: 'text'}>().not.toExtend<PlanningInput>();
-    expectTypeOf<Base & {kind: 'text'; text: string; decision: Decision}>().not.toExtend<PlanningInput>();
-    expectTypeOf<Base & {kind: 'decision'; decision: {action: 'delete'; proposalId: string; version: number}}>()
-      .not.toExtend<PlanningInput>();
-    expectTypeOf<Base & {kind: 'text'; text: string}>().toExtend<PlanningInput>();
-    expectTypeOf<Base & {kind: 'decision'; decision: Decision}>().toExtend<PlanningInput>();
+    expectTypeOf<{action:'confirm'}>().not.toExtend<Decision>();
+    expectTypeOf<{action:'delete';proposalId:string;version:number}>().not.toExtend<Decision>();
+    expectTypeOf<{action:'confirm';proposalId:string;version:number}>().toExtend<Decision>();
   });
 
   test('preferences and calendar events require a named time zone', () => {
@@ -58,92 +50,5 @@ describe('core zod schemas', () => {
         deepWorkWindows: [{start: '25:00', end: '26:00'}],
       }),
     );
-  });
-});
-
-describe('external port mocks', () => {
-  test('both calendars reject malformed, empty and inverted windows even with no events', async () => {
-    const calendar = new MemoryCalendar();
-    const start = '2026-12-12T09:00:00+08:00', end = '2026-12-12T10:00:00+08:00';
-    for (const count of [0, 1]) {
-      if (count) {
-        calendar.seedPrimaryEvent({id: 'p', title: 'Meeting', start, end, timeZone: 'Etc/GMT-8'});
-        await calendar.createStudyEvent({title: 'Study', start, end, idempotencyKey: 'create'});
-      }
-      for (const list of ['listPrimaryEvents', 'listStudyEvents'] as const) {
-        await assert.rejects(calendar[list]({startIso: end, endIso: start}), /结束时间必须晚于开始时间/);
-        await assert.rejects(calendar[list]({startIso: start, endIso: start}), /结束时间必须晚于开始时间/);
-        await assert.rejects(calendar[list]({startIso: 'bad', endIso: end}), /含时区偏移/);
-        assert.equal((await calendar[list]({startIso: start, endIso: end})).length, count);
-      }
-    }
-  });
-
-  test('calendar seeds, queries, creations and idempotent replays return independent snapshots', async () => {
-    const calendar = new MemoryCalendar();
-    const start = '2026-12-12T09:00:00+08:00', end = '2026-12-12T10:00:00+08:00';
-    const window = {startIso: start, endIso: end};
-    const seed = calendar.seedPrimaryEvent({id: 'p', title: 'Meeting', start, end, timeZone: 'Etc/GMT-8'});
-    seed.title = 'edited';
-    const [meeting] = await calendar.listPrimaryEvents(window);
-    assert.equal(meeting.title, 'Meeting');
-    meeting.title = 'changed';
-    assert.equal((await calendar.listPrimaryEvents(window))[0].title, 'Meeting');
-    const input = {title: 'Study', start, end, idempotencyKey: 'create'};
-    const created = await calendar.createStudyEvent(input);
-    created.title = 'edited';
-    const replay = await calendar.createStudyEvent(input);
-    assert.equal(replay.title, 'Study');
-    replay.title = 'changed';
-    assert.equal((await calendar.listStudyEvents(window))[0].title, 'Study');
-    (await calendar.listStudyEvents(window))[0].title = 'changed';
-    assert.equal((await calendar.listStudyEvents(window))[0].title, 'Study');
-  });
-
-  test('calendar accepts UTC+8 clock output and preserves millisecond boundaries', async () => {
-    const calendar = new MemoryCalendar();
-    const start = nowInDefaultZone(Date.parse('2026-12-12T01:00:00Z'));
-    const end = '2026-12-12T01:00:00.001Z';
-    const event = await calendar.createStudyEvent({title: 'Study', start, end, idempotencyKey: 'ms'});
-    assert.deepEqual(await calendar.listStudyEvents({startIso: start, endIso: end}), [event]);
-    assert.deepEqual(await calendar.listStudyEvents({startIso: end, endIso: '2026-12-12T01:00:01Z'}), []);
-    for (const [i, invalid] of ['2026-02-30T00:00:00.001Z', '2026-12-12T01:00:00.000', end].entries()) {
-      assert.equal(CalendarEventSchema.safeParse({...event, start: invalid}).success, false);
-      await assert.rejects(calendar.createStudyEvent({title: 'Study', start: invalid, end, idempotencyKey: 'bad-' + i}));
-    }
-    assert.deepEqual(await calendar.listStudyEvents({startIso: start, endIso: end}), [event]);
-  });
-
-  test('MemoryCalendar enforces primary read-only isolation and study sub-calendar idempotency', async () => {
-    const calendar = new MemoryCalendar();
-    const meeting = calendar.seedPrimaryEvent({
-      id: 'primary-mtg-1',
-      title: 'Team Standup',
-      start: '2026-12-12T10:00:00+08:00',
-      end: '2026-12-12T10:30:00+08:00',
-      timeZone: 'Etc/GMT-8',
-    });
-
-    // Creation is the only mutation. Nothing can update or delete an event.
-    for (const method of ['updateStudyEvent', 'deleteStudyEvent']) assert.equal(method in calendar, false);
-
-    const first = await calendar.createStudyEvent({
-      title: 'Study Raft Election',
-      start: '2026-12-12T14:30:00+08:00',
-      end: '2026-12-12T15:15:00+08:00',
-      idempotencyKey: 'cal:create:task-1:v1',
-    });
-    const replay = await calendar.createStudyEvent({
-      title: 'Study Raft Election',
-      start: '2026-12-12T14:30:00+08:00',
-      end: '2026-12-12T15:15:00+08:00',
-      idempotencyKey: 'cal:create:task-1:v1',
-    });
-
-    assert.equal(first.id, replay.id);
-    assert.equal(first.calendarId, calendar.studyCalendarId);
-    const day = {startIso: '2026-12-12T00:00:00+08:00', endIso: '2026-12-13T00:00:00+08:00'};
-    assert.equal((await calendar.listStudyEvents(day)).length, 1);
-    assert.deepEqual(await calendar.listPrimaryEvents(day), [meeting]);
   });
 });

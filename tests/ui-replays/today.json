@@ -1,0 +1,13 @@
+[
+  {
+    "op": "click",
+    "target": "上一页",
+    "index": 0,
+    "rapid": true
+  },
+  {
+    "op": "click",
+    "target": "今天",
+    "index": 0
+  }
+]

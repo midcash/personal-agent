@@ -19,10 +19,13 @@ npm.cmd run dev:console
 - `/diagnostics/sessions/:id/runs/:runId` — 查看单轮执行回放与回读次数
 - `/diagnostics/sessions/:id/calendar` — 独立回读日历实际事件
 
+Mock 可按界面示例查询日程、安排阅读及改期。真实模型通过工具查询时间、日程与已有偏好，提交最多 8 项新增和修改。仅点击草案的「确认安排」才会执行，整批提交后独立回读。新用户没有预设作息，历史显式限制继续生效。
+
 ## 离线检查与宿主自检
 
 - `npm.cmd run check:docs`：校验 Markdown 仓内相对链接、锚点与必要运行文件。
 - `npm.cmd run check`：依次执行文档检查、`tsc`、`eslint`（零警告）、`depcruise`（分层边界）、`knip`（全量与生产双扫死代码）、属性测试清单、`vitest` + 测试名清单核对，最后构建 Console。
+- `npm.cmd run check:ui` 依赖 `ego-browser`，默认在隔离 Mock 环境随机操作 100 步，失败时保存轨迹并尝试缩减。可加 `-- --steps=50` 调整步数，或加 `-- --replay=tests/ui-replays/today.json` 回放短用例。
 - `npm.cmd run test:inventory`：有意增删或改名用例后更新 [测试名清单](tests/test-inventory.json)。
 - `npm.cmd start`：离线启动并关闭宿主自检（支持 `--data <目录>` 与 `--now-file <ISO时间或文件>`）。
 
@@ -37,7 +40,7 @@ npm.cmd start -- --data $data --now-file 2026-12-14T15:30:00+08:00
 
 - `npm.cmd run start:deepseek -- --data <临时目录>`：验证真实模式启动与配置校验。
 - `npm.cmd run check:real`：按去重后的快、强模型 ID 各发 1 次有界短请求（最多 2 次，每次最多 64 输出 token，30 秒超时，无重试）。
-- `npm.cmd run check:planning-real`：两轮合成规划请求（最多 900 输出 token），校验确认前零写入与确认后回读一致。
+- `npm.cmd run check:planning-real`：默认运行 E04（新增与确认回读），可指定场景，如 `npm.cmd run check:planning-real -- E01 E05 --budget=12`。单轮最多 8 次请求或 120 秒，每请求最多 2048 输出 token、30 秒，无重试。全程默认共 8 次请求。批量运行前确认预算，`--all` 覆盖 E01–E11，`--budget=N` 上限为 80。
 
 ## 可选 OTLP 追踪
 

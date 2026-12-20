@@ -1,3 +1,5 @@
+import {DEFAULT_HARD_PREFERENCES} from '../src/core/schemas.ts';
+import {openControlPlaneStore} from '../src/adapters/sqlite-store.ts';
 import {randomUUID} from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -182,6 +184,9 @@ test('Personal mode recovers full session, messages, plans, preferences, and SQL
       payload: {expectedVersion: 1},
     });
 
+    // Simulate a pre-upgrade personal session with explicitly saved limits.
+    const historical = openControlPlaneStore(path.join(dataDir,'sessions',sessionId,'control-plane.sqlite'));
+    try { historical.saveHardPreferences(DEFAULT_HARD_PREFERENCES); } finally { historical.close(); }
     // Save custom preferences.
     await app1.inject({
       method: 'PATCH',
@@ -204,7 +209,7 @@ test('Personal mode recovers full session, messages, plans, preferences, and SQL
   expect(restored.mode).toBe('personal');
   expect(restored.messages).toHaveLength(2);
   expect(restored.status).toBe('done');
-  expect(restored.preferences.dailyCapMinutes).toBe(150);
+  expect(restored.preferences?.dailyCapMinutes).toBe(150);
   expect(restored.soft).toEqual(['偏好持久']);
   expect(restored.calendar.events.find(e => e.id === agentEventId)).toMatchObject({locked: true, version: 2});
   expect(restored.calendar.deleted.map(e => e.id)).toEqual([deletedEventId]);
@@ -395,4 +400,42 @@ test('Dev mode isolates a corrupted persisted session so other sessions still re
   const goodState = (await app2.inject({url: `/api/console/sessions/${goodId}`})).json<SessionState>();
   expect(goodState.calendar.events.map(e => e.title)).toEqual(['健康会话日程']);
   expect(logs.some(l => l.operation === 'session_restore_failed' && l.sessionId === badId)).toBe(true);
+});
+
+test('saving notes for a fresh personal profile cannot introduce mandatory developer limits',async()=>{
+  const app=createConsole({env:{},mode:'personal',log(){}});
+  onTestFinished(()=>app.close());
+  const root='/api/console/sessions';
+  const [{id}]=(await app.inject({url:root})).json<{id:string}[]>();
+  const url=root+'/'+id+'/preferences';
+  const partial=await app.inject({method:'PATCH',url,payload:{bufferMinutes:10,notes:[]}});
+  expect(partial.statusCode).toBe(400);
+  const updated=await app.inject({method:'PATCH',url,payload:{notes:['上午适合学习']}});
+  expect(updated.statusCode).toBe(200);
+  expect(updated.json().preferences).toBeUndefined();
+  expect(updated.json().soft).toEqual(['上午适合学习']);
+});
+
+test('pending proposal remains confirmable after a restart with missing model credentials',async()=>{
+  const dataDir=tempDir('cm-degraded-approval-');
+  const root='/api/console/sessions';
+  const app=createConsole({mode:'personal',env:{},dataDir,log(){}});
+  const [{id}]=(await app.inject({url:root})).json<{id:string}[]>();
+  const path=root+'/'+id;
+  const pending=(await app.inject({method:'POST',url:path+'/messages',payload:{
+    eventId:randomUUID(),text:'明天下午安排一小时阅读'}})).json<SessionState>();
+  await app.close();
+  const switcher=createConsole({mode:'personal',env:{DEEPSEEK_API_KEY:'fake'},dataDir,log(){}});
+  try{
+    const switched=await switcher.inject({method:'PATCH',url:path+'/model',payload:{model:'flash'}});
+    expect(switched.statusCode).toBe(200);
+  }finally{await switcher.close();}
+  const degraded=createConsole({mode:'personal',env:{},dataDir,log(){}});
+  onTestFinished(()=>degraded.close());
+  const approved=(await degraded.inject({method:'POST',url:path+'/actions',payload:{
+    eventId:randomUUID(),proposalId:pending.plans[0].id,version:1,action:'confirm'}})).json<SessionState>();
+  expect(approved.modelError).toBeTruthy();
+  expect(approved.status).toBe('done');
+  expect(approved.calendar.events).toHaveLength(1);
+  expect(approved.messages.at(-1)?.verified).toBe(1);
 });
