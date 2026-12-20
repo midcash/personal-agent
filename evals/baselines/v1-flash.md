@@ -50,4 +50,11 @@ R03 与 R10 已出现不稳定，后续比较时要单独查看成功次数。�
 - 模型执行版本为 `d2210b4`，工作区干净。固定业务时钟为 2026-12-14 08:00（UTC+8）。每次试验使用独立临时日历，并发 4，累计上限 500 次请求。全量命令使用 `npm.cmd run eval:baseline -- --mode=real --model=flash --tier=all --trials=5 --concurrency=4 --budget=500 --details`。真实全量执行需事先确认预算。
 - 原始评分器 `48636e7b1f6d46f6` 给出 111/120，五次全过 20/24，命令因存在失败返回 1。逐项复算确认执行完整。仅修订 C09 的语言检查，接受安静时段等明确限制，排除仅提及偏好的泛泛回复。
 - 用新评分器 `eaab7acee3c90322` 离线重评原有 5 条 C09 回复。仅第 2 次判定改变，其他 115 条试验原样保留，未重新采样。快照的 `git` 指向模型执行版本，`graderHash` 标识归档时的评分器，`calibration` 保留初次结果及校准范围。原始明细留在本机。
-- 后续比较使用 `npm.cmd run eval:diff -- evals/baselines/v1-flash.json <候选快照路径>`。题集、评分器、模式、时钟及重复次数均须可比，样本应完整。
+
+## 当前版本比较
+
+从仓库根目录执行 `npm.cmd run eval:diff -- evals/replays/v1-flash-447feed6.json candidate.json`，将 `candidate.json` 替换为当前评分器生成的真实 Flash 全量快照路径（24 题，每题 5 次）。仅自检时，第二个路径也使用 `evals/replays/v1-flash-447feed6.json`，无需调用模型。
+
+[原始锁定快照](v1-flash.json)保留上述历史成绩和校准记录。[当前复核快照](../replays/v1-flash-447feed6.json)使用评分器 `447feed63a26f51d`，与锁定版的逐题成绩一致。两份快照的评分器版本不同，直接混比会返回 2。
+
+本次离线复核覆盖原有 120 次试验、160 轮对话，重新判定 515 项题目检查，另核对 15 项改期的时段。事件 ID 已脱敏，目标身份与 SQLite 回读沿用原审计结论。原记录没有需要重新归因的 `model_error`，未补造传输证据，新增模型请求为 0。`providerSourceHash` 保留当时执行版本，`offlineReview.reviewProviderSourceHash` 标识本次复核时的请求层版本。

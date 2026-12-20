@@ -3,6 +3,7 @@ import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {ROOT_CONTEXT, trace} from '@opentelemetry/api';
+import type {TransportFailure} from '../../src/adapters/models.ts';
 import {createTelemetry, recordEvaluation} from '../../src/adapters/telemetry.ts';
 import type {SessionState} from '../../src/core/console-contracts.ts';
 import {createConsole} from '../../src/runtime/console/routes.ts';
@@ -29,6 +30,7 @@ export async function runTrial(scenario: Scenario, index: number, config: RunCon
   let reader: ReturnType<typeof openReader> | undefined;
   let app: ReturnType<typeof createConsole> | undefined;
   let exhausted = false;
+  let requestOutcome: Promise<TransportFailure | undefined> | undefined;
   let stage: TrialStage = 'setup';
   let calendar: unknown;
   // Each finalizer runs even if an earlier one failed. Preserve the original verdict and diagnostics.
@@ -45,6 +47,7 @@ export async function runTrial(scenario: Scenario, index: number, config: RunCon
       env: real ? process.env : {}, mode: 'dev', dataDir, telemetry,
       parentContext: trace.setSpan(ROOT_CONTEXT, root),
       offlineResponse: real ? undefined : scriptedModel(id),
+      onRequestOutcome(outcome) { requestOutcome = outcome; },
       beforeModelCall(model) {
         if (!model.includes(config.model)) throw new Error('Unexpected model tier');
         if (!budget.take()) {
@@ -101,6 +104,7 @@ export async function runTrial(scenario: Scenario, index: number, config: RunCon
       }
 
       stage = 'turn';
+      requestOutcome = undefined;
       const previous = state.plans.at(-1);
       const decision = step.kind !== 'message';
       if (decision && previous?.status !== 'offered') {
@@ -146,6 +150,12 @@ export async function runTrial(scenario: Scenario, index: number, config: RunCon
       trial.blockedAttempts += score.blockedAttempts;
       trial.toolErrors += score.toolErrors;
       trial.failure = exhausted ? 'budget_exhausted' : score.failure;
+      // Only explicit transport evidence can reclassify a failed model turn.
+      const transportFailure = trial.failure === 'model_error' ? await requestOutcome : undefined;
+      if (transportFailure) {
+        trial.failure = 'infrastructure_error';
+        (trial.issues ??= []).push({stage: 'turn', code: transportFailure});
+      }
       if (trial.failure) break;
     }
   } catch (error) {

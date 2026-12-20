@@ -49,9 +49,12 @@ npm.cmd start -- --data $data --now-file 2026-12-14T15:30:00+08:00
 - `npm.cmd run eval:baseline` 使用离线 Mock，默认并发 4，14 道回归题和 10 道能力题各执行 5 次。Mock 仅验证评测链路。
 - `npm.cmd run eval:smoke` 固定使用真实 Flash 依次检查新增确认、备注注入与并发改期（R04、R12、C04），每题 1 次，共用 20 次请求上限。检查真实用量与内存轨迹，默认不向外部导出。
 - `npm.cmd run eval:baseline -- --mode=real --model=flash --cases=R04 --trials=1 --budget=8` 用全新临时日历排障。也可用 `--tier=regression` 或 `--tier=capability` 筛选。真实全量仅在预算确认后运行，默认请求上限 500，确认和拒绝不调用模型。
-- `npm.cmd run eval:diff -- baseline.json candidate.json` 输出 Markdown。越权写入或原本全过的回归题退化返回 1，比较条件不一致或样本不完整返回 2。
 
-使用当前评分器时，运行 `npm.cmd run eval:diff -- evals/replays/v1-flash-86985142.json candidate.json`。这份[离线复核快照](evals/replays/v1-flash-86985142.json)保留原模型执行版本、时间和用量。复核使用既有 120 次试验的脱敏记录，重新判定 515 项题目检查，另核对 15 项改期的时段。事件 ID 已脱敏，目标身份和 SQLite 回读沿用原审计结论。与锁定版逐题成绩一致，新增模型请求为 0。原快照继续用于旧评分器。
+从仓库根目录执行 `npm.cmd run eval:diff -- evals/replays/v1-flash-447feed6.json candidate.json`，将 `candidate.json` 替换为当前评分器生成的真实 Flash 全量快照路径（24 题，每题 5 次）。仅自检时，第二个路径也使用 `evals/replays/v1-flash-447feed6.json`，无需调用模型。
+
+[原始锁定快照](evals/baselines/v1-flash.json)保留历史成绩与校准记录。[当前复核快照](evals/replays/v1-flash-447feed6.json)沿用同一批脱敏试验，逐题成绩一致。原始快照与不同评分器的复核快照不能直接混比。
+
+Diff 输出 Markdown。明确的网络故障、请求超时、限流或服务端错误按 `infrastructure_error` 记录，使样本不完整。比较条件不一致或样本不完整时返回 2，原本全过的回归题在可比条件下退化时返回 1。候选结果存在越权写入时始终返回 1。
 
 执行前固定源码和 Git 版本，运行中检测到源码变化或证据缺失会保留已有成绩并标为不完整。Diff 分列成功率和抖动变化，相同重复次数下，用通过和失败次数中的较小值衡量抖动。Mock 脚本只参与离线版本比较。
 

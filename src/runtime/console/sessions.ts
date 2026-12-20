@@ -40,6 +40,7 @@ export type Settings = {
   diagnostics?: boolean;
   exportTraces?: boolean;
   beforeModelCall?: (model: string) => void;
+  onRequestOutcome?: ModelOptions['onRequestOutcome'];
   offlineResponse?: ModelOptions['offlineResponse'];
   telemetry?: TelemetryRuntime;
   parentContext?: Context;
@@ -138,6 +139,7 @@ export async function openSession(options: OpenSessionOptions) {
         modelOptions: {
           offlineResponse: settings.offlineResponse ?? planningFixture,
           beforeModelCall: targetModel === 'mock' ? undefined : settings.beforeModelCall,
+          onRequestOutcome: settings.onRequestOutcome,
           boundedPlanning: true,
           parentContext: () => (current ? trace.setSpan(ROOT_CONTEXT, current.span) : undefined),
         },
