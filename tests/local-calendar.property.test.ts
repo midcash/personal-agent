@@ -49,6 +49,29 @@ describe('core calendar deterministic property tests', () => {
     );
   });
 
+  test('moving an event frees its old slot in either batch order but cannot overlap another event', () => {
+    fc.assert(
+      fc.property(fc.integer({min: 0, max: 1100}), fc.integer({min: 1, max: 90}), fc.integer({min: 1, max: 50}),
+        (start, duration, version) => {
+          const at = (n: number) => nowInDefaultZone(baseMs + (start + n * duration) * 60_000);
+          const original = {
+            id: 'moved', version, title: '阅读', start: at(0), end: at(1), locked: false, source: 'user' as const,
+            timeZone: 'Etc/GMT-8', createdAt: at(0), updatedAt: at(0),
+          };
+          const create = {kind: 'create', title: '面试', start: at(0), end: at(1)} as const;
+          const move = {kind: 'update', id: original.id, expectedVersion: version, title: original.title,
+            start: at(1), end: at(2)} as const;
+          const busy = {...original, id: 'busy', locked: true, start: at(1), end: at(2)};
+          for (const changes of [[create, move], [move, create]]) {
+            assertBatchFits(changes, [original], baseMs - 1);
+            assert.throws(() => assertBatchFits(changes, [original, busy], baseMs - 1),
+              err => err instanceof CalendarDomainError && err.code === 'overlap');
+          }
+        }),
+      pbtParams({numRuns: 60, seedOffset: 446}),
+    );
+  });
+
   test('intervalsOverlap is symmetric, reflexive, and false for touching half-open boundaries', () => {
     fc.assert(
       fc.property(sameDayIntervalArb, sameDayIntervalArb, (a, b) => {

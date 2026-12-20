@@ -54,12 +54,12 @@ function checkSavedLimits(hard: HardPreferences, changes: CalendarChange[], even
       total > hard.dailyCapMinutes ||
       busy.some(([x, y]) => x < b + buffer && y > a - buffer)
     ) {
-      throw new Error('不符合已保存的时长、时区或缓冲限制');
+      throw new CalendarDomainError('rejected', '不符合已保存的时长、时区或缓冲限制');
     }
     for (let ms = a; ms < b; ms += 60000) {
       const hhmm = nowInDefaultZone(ms).slice(11, 16);
       if (contains(hhmm, hard.quietHours) || !windows.some(w => contains(hhmm, w))) {
-        throw new Error('不符合已保存的可用时段');
+        throw new CalendarDomainError('rejected', '不符合已保存的可用时段');
       }
     }
     totals.set(date, total);
@@ -101,7 +101,8 @@ export function calendarActions({store, calendar, now, log}: Dependencies) {
 
   function offer(input: unknown): Plan {
     const prior = store.latestPlan();
-    if (prior?.status === 'writing' || prior?.status === 'unresolved') throw new Error('请先核对未决结果');
+    if (prior?.status === 'writing' || prior?.status === 'unresolved')
+      throw new CalendarDomainError('rejected', '请先核对未决结果');
     const draft = ProposalInput.parse(input);
     const hard = store.getHardPreferences();
     const before = check(draft.changes, hard);

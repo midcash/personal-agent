@@ -79,7 +79,7 @@ function generator(seed: number) {
           ? pick(['2024-02-29', '2026-12-15', '2026-02-30', ''])
           : ['start', 'end'].includes(a.target)
             ? pick(['00:00', '23:59', '10:30', ''])
-            : a.target === 'time'
+            : a.target === '模拟时间 UTC+8'
               ? pick(['2026-12-15T11:00', '2027-01-01T00:00', ''])
               : a.target === '发送消息' && next(2) === 0
                 ? pick(examples)

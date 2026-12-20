@@ -26,7 +26,8 @@ export function scoreTurn(id: string, tools: string[], text: string, plan?: Prop
     assert(text.trim(), 'empty response');
     if (id === 'E06') assert(text.includes('锁'), 'missing lock explanation');
     else {
-      assert(/14[:：]00|14点|两点|2点/.test(text), 'wrong meeting time');
+      const atTwo = /(?<!\d)14[:：]00(?!\d)|(?:(?<!\d)14|下午\s*[2两二])\s*点(?!\s*[\d半一二三四五六七八九十])/;
+      assert(atTwo.test(text), 'wrong meeting time');
       if (id === 'E02') assert(text.includes('会议'), 'missing meeting');
     }
     return;

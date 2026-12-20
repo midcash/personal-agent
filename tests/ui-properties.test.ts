@@ -1,4 +1,5 @@
 import {expect, test} from 'vitest';
+import {explore} from '../scripts/ui-explorer.ts';
 import {issue, minimize, randomSource, type UiSnapshot} from '../scripts/ui-properties.ts';
 
 const valid: UiSnapshot = {
@@ -46,6 +47,21 @@ test('unreproducible failures and exhausted shrink budgets are never labeled min
   const capped = await minimize(trace, 'modal', async () => 'modal', 1);
   expect(capped.minimal).toBe(false);
   expect(capped.attempts).toBe(1);
+});
+
+test('random actions exercise valid simulated dates through the visible clock label', async () => {
+  const {trace} = await explore({
+    async cdp() { return {identifier: 'observer'}; },
+    async goto() {},
+    async snapshot() { return ''; },
+    async waitForFunction() {},
+    async evaluate() {
+      return {snapshot: valid, choices: [{op: 'type', target: '模拟时间 UTC+8'}]};
+    },
+  }, {seed: 42, steps: 20, url: 'http://localhost'});
+  const values = trace.filter(a => a.op === 'type').map(a => a.value);
+  expect(values).toContain('2026-12-15T11:00');
+  expect(values).toContain('2027-01-01T00:00');
 });
 
 test('seed determines the generated choices', () => {

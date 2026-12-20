@@ -135,6 +135,26 @@ test('recovery does not infer success from a changed version even after a real c
   expect(f.events()[0].title).toBe('人工变更');
 });
 
+test('legacy partial writes stay read-only and warn that some events already exist', () => {
+  const f = fixture();
+  const db = new DatabaseSync(f.path);
+  try {
+    const legacy = JSON.stringify({
+      version: 1, id: 'old', status: 'partial', goal: {goal: '准备面试'},
+      slots: [{...change, status: 'verified', eventId: 'saved'}, {...change, status: 'failed'}],
+    });
+    db.prepare('INSERT INTO planning_proposals VALUES (1,?,?)').run('old', legacy);
+    const plan = f.store.latestPlan()!;
+    expect(plan.summary).toContain('部分日程已写入');
+    expect(plan.summary).toContain('准备面试');
+    f.decide({proposalId: plan.id, version: plan.version, action: 'confirm'});
+    expect(f.events()).toHaveLength(0);
+    expect(db.prepare('SELECT state_json FROM planning_proposals').get()?.state_json).toBe(legacy);
+  } finally {
+    db.close();
+  }
+});
+
 test('old proposal JSON remains intact and displayable but may never be approved', () => {
   const f = fixture();
   const db = new DatabaseSync(f.path);

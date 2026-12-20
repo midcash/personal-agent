@@ -1,6 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import {test, expect, onTestFinished} from 'vitest';
 import type {SessionState} from '../src/core/console-contracts.ts';
+import {fixtures} from '../src/adapters/console-model.ts';
 import {createConsole} from '../src/runtime/console/routes.ts';
 
 function fixture(diagnostics = false) {
@@ -75,6 +76,17 @@ test('CAL-03: manual calendar event invalidates v1, no writes until v2 is confir
   expect(done.calendar.primary).toEqual(blocked.calendar.primary);
   const days = await app.inject({url:'/api/console/days?anchor=2026-12-31&count=7&offset=7'});
   expect(days.json()[0]).toBe('2027-01-04');
+});
+
+test('Mock Friday deadlines follow the simulated calendar, including a year boundary', async () => {
+  const {send, message} = fixture();
+  const s = await send();
+  for (const [date, friday] of [['2026-12-14', '2026-12-18'], ['2026-12-31', '2027-01-01']]) {
+    await send('/'+s.id+'/clock', {change: date+'T08:00:00+08:00'}, 'PATCH');
+    const reply = await message(s, fixtures['CAL-01']);
+    expect(reply.plans.at(-1)?.deadline).toBe(friday+'T16:00:00.000+08:00');
+    expect(reply.calendar.events).toHaveLength(0);
+  }
 });
 
 test('Scenario fixtures go through planning and diagnostics read real state and isolated events', async () => {

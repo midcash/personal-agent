@@ -74,7 +74,7 @@ export function ProfileSettings({preferences:prefs,soft,mutate,busy}:
     </form>
     {prefs && <>
       <h2 className="section">已保存的时间约束（只读）</h2>
-      <p>{prefs.timeZone} · 勿扰 {period(prefs.quietHours)}</p>
+      <p>{prefs.timeZone === 'Etc/GMT-8' ? 'UTC+8' : prefs.timeZone} · 勿扰 {period(prefs.quietHours)}</p>
       <p>深度工作 {prefs.deepWorkWindows.map(period).join('、')}</p>
       {prefs.lightWindows.length>0 && <p>轻量任务 {prefs.lightWindows.map(period).join('、')}</p>}
       <p>每日上限 {prefs.dailyCapMinutes} 分钟 · 每次 {prefs.slotMinMinutes} – {prefs.slotMaxMinutes} 分钟 · 缓冲 {prefs.bufferMinutes} 分钟</p>

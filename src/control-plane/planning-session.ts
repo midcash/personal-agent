@@ -18,6 +18,19 @@ type Runtime = {harness: Harness; agentRuntime: AgentRuntime; model: ModelRef; m
 const suspend = z.strictObject({suspend: z.literal(true)});
 const empty = z.strictObject({});
 
+class ToolInputError extends Error {}
+
+// Only validation of the model's own input may return schema details to the model.
+function parseInput<T>(parse: () => T): T {
+  try {
+    return parse();
+  } catch (error) {
+    if (!(error instanceof z.ZodError)) throw error;
+    const issue = error.issues[0];
+    throw new ToolInputError('参数错误：' + issue.path.join('.') + ' ' + issue.message);
+  }
+}
+
 // Console serializes delivery, model changes, decisions and manual edits on the same session queue.
 export function createPlanningSession({store, calendar, now, onReplay}: Dependencies) {
   function log(data: Omit<Replay, 'format' | 'at'>) {
@@ -49,14 +62,14 @@ export function createPlanningSession({store, calendar, now, onReplay}: Dependen
       log({operation: 'tool', outcome: name});
       switch (name) {
         case 'get_time':
-          return resolveDate(args, turnTime);
+          return parseInput(() => resolveDate(args, turnTime));
         case 'get_user_profile':
-          empty.parse(args);
+          parseInput(() => empty.parse(args));
           return {notes: store.getSoftStyleMemory().notes, limits: store.getHardPreferences()};
         case 'list_events': {
-          const {start, end, includeDescriptions} = QueryWindow.parse(args);
+          const {start, end, includeDescriptions} = parseInput(() => QueryWindow.parse(args));
           const events = calendar.listEvents({startIso: start, endIso: end});
-          if (events.length > 100) throw new Error('日程过多，请缩小查询窗口。');
+          if (events.length > 100) throw new ToolInputError('日程过多，请缩小查询窗口。');
           return events.map(({id, title, start, end, locked, version, description}) => {
             seen.set(id, version);
             return {
@@ -71,13 +84,13 @@ export function createPlanningSession({store, calendar, now, onReplay}: Dependen
           });
         }
         case 'submit_calendar_proposal': {
-          if (proposal) throw new Error('本轮已提交草案。');
+          if (proposal) throw new ToolInputError('本轮已提交草案。');
           actions.suspend();
           if (suspend.safeParse(args).success) return {suspended: true};
-          const draft = ProposalInput.parse(args);
+          const draft = parseInput(() => ProposalInput.parse(args));
           for (const c of draft.changes) {
             if (c.kind === 'update' && seen.get(c.id) !== c.expectedVersion) {
-              throw new Error('请先查询目标日程，使用本轮读取的 id 和 version。');
+              throw new ToolInputError('请先查询目标日程，使用本轮读取的 id 和 version。');
             }
           }
           const plan = actions.offer(draft);
@@ -85,7 +98,7 @@ export function createPlanningSession({store, calendar, now, onReplay}: Dependen
           return {status: 'offered', version: plan.version, message: '尚未写入，请用户在卡片确认。'};
         }
         default:
-          throw new Error('未知工具');
+          throw new ToolInputError('未知工具');
       }
     }
 
@@ -114,11 +127,7 @@ export function createPlanningSession({store, calendar, now, onReplay}: Dependen
           try {
             return execute(name, args);
           } catch (error) {
-            if (error instanceof z.ZodError)
-              throw new Error('参数错误：' + error.issues[0].path.join('.') + ' ' + error.issues[0].message, {
-                cause: error,
-              });
-            if (error instanceof CalendarDomainError || (error instanceof Error && !('code' in error))) throw error;
+            if (error instanceof CalendarDomainError || error instanceof ToolInputError) throw error;
             throw new Error('工具暂时不可用。', {cause: error});
           }
         },

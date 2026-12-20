@@ -42,7 +42,9 @@ describe('Console calendar proposals', () => {
   it('labels the deadline as applying to new events only in a mixed proposal', () => {
     const deadline = '2026-12-16T18:00:00+08:00';
     expect(card({...plan, deadline})).toContain('新增日程截止');
-    expect(card({...plan, deadline, changes:[plan.changes[0]]})).not.toContain('新增日程截止');
+    const moveOnly = card({...plan, deadline, changes:[plan.changes[0]]});
+    expect(moveOnly).toContain('截止 2026-12-16');
+    expect(moveOnly).not.toContain('新增日程截止');
   });
 
   it('keeps omitted descriptions, marks an explicit removal and flags conflicts', () => {
@@ -124,8 +126,14 @@ describe('Console profile settings', () => {
       timeZone: 'Asia/Shanghai', deepWorkWindows: [{start:'08:45',end:'11:10'}], lightWindows: [],
       quietHours: {start:'22:10',end:'06:00'}, dailyCapMinutes: 180, slotMinMinutes: 20, slotMaxMinutes: 60, bufferMinutes: 10,
     };
-    const html = renderToStaticMarkup(createElement(ProfileSettings, {soft: ['早上更专注'], preferences, busy: false, mutate}));
-    for (const text of ['早上更专注', '08:45', '22:10', '180', '只读']) expect(html).toContain(text);
+    const render = (timeZone: string) => renderToStaticMarkup(createElement(ProfileSettings, {
+      soft: ['早上更专注'], preferences: {...preferences, timeZone}, busy: false, mutate,
+    }));
+    const html = render(preferences.timeZone);
+    for (const text of ['早上更专注', '08:45', '22:10', '180', '只读', 'Asia/Shanghai']) expect(html).toContain(text);
     expect(html).not.toContain('<input');
+    const fixed = render('Etc/GMT-8');
+    expect(fixed).toContain('UTC+8');
+    expect(fixed).not.toContain('Etc/GMT-8');
   });
 });

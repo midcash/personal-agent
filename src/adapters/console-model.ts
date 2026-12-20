@@ -49,8 +49,11 @@ export const planningFixture: FauxResponseFactory = ({messages}) => {
     const block = results.find(r => r.toolName === name)?.content[0];
     if (block?.type === 'text') return JSON.parse(block.text);
   }
-  const {date} = data('get_time') as {date: string};
-  const stamp = (d: number, time: string) => addDays(date, d) + 'T' + time + ':00+08:00';
+  const {date, weekday, now} = data('get_time') as {date: string; weekday: number; now: string};
+  // get_time returned tomorrow. The demo needs two days, so start today if tomorrow is Friday.
+  const startToday = friday && weekday === 5;
+  const firstDay = startToday ? now.slice(0, 10) : date;
+  const stamp = (d: number, time: string) => addDays(firstDay, d) + 'T' + time + ':00+08:00';
   if (results.length === 1) {
     return call('list_events', {start: stamp(0, '00:00'), end: stamp(query ? 1 : 2, '00:00')});
   }
@@ -96,7 +99,7 @@ export const planningFixture: FauxResponseFactory = ({messages}) => {
     const start = stamp(d, a),
       end = stamp(d, b);
     if (
-      used[d] >= 2 ||
+      used[d] >= 2 || Date.parse(start) <= Date.parse(now) ||
       events.some(e => Date.parse(e.start) < Date.parse(end) && Date.parse(e.end) > Date.parse(start))
     )
       continue;
@@ -107,7 +110,7 @@ export const planningFixture: FauxResponseFactory = ({messages}) => {
   if (changes.length < tasks.length) return reply('示例时段不足，未生成草案。');
   return call('submit_calendar_proposal', {
     summary: glossary ? '向量检索入门' : 'RAG 面试演示',
-    deadline: stamp(friday ? 2 : 1, friday && !glossary ? '16:00' : '18:00'),
+    deadline: stamp(friday && !startToday ? (5 - weekday + 7) % 7 : 1, friday && !glossary ? '16:00' : '18:00'),
     changes,
   });
 };

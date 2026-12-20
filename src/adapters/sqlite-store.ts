@@ -167,8 +167,9 @@ export function openControlPlaneStore(
     const slots = Array.isArray(value.slots) ? value.slots : [];
     const pending = value.status === 'writing' || value.status === 'unresolved';
     const closed = value.status === 'closed' || getMeta('legacy.closed.' + value.id) === String(value.version);
+    const notice = value.status === 'partial' ? '部分日程已写入，请核对日历 · ' : '';
     return {
-      id: value.id, version: value.version, summary: '历史提案（只读） · ' + (value.goal?.goal ?? ''),
+      id: value.id, version: value.version, summary: '历史提案（只读） · ' + notice + (value.goal?.goal ?? ''),
       legacy:true, deadline: value.deadline,
       status: closed ? 'closed' : pending ? 'unresolved' : value.status === 'done' ? 'done' : 'invalid',
       changes: slots.map((s: {title:string;start:string;end:string}) =>

@@ -387,6 +387,35 @@ test.each([false, true])(
   },
 );
 
+test('tool feedback preserves correctable errors but hides internal store failures from the model', async () => {
+  const op = {kind: 'create', title: '阅读', start: tomorrowAt('14:00'), end: tomorrowAt('15:00')};
+  const submit = (args: object) => call('submit_calendar_proposal', {summary: '阅读', changes: [op], ...args});
+  const steps = [submit({taskCount: 2}), submit({}), submit({}), fauxAssistantMessage('稍后重试')];
+  const errors: string[] = [];
+  const host = await fixture(req => {
+    const block = req.messages.findLast(m => m.role === 'toolResult')?.content[0];
+    if (block?.type === 'text') errors.push(JSON.parse(block.text).error);
+    return steps.shift() ?? fauxAssistantMessage('意外重试');
+  })();
+  const calendar = openLocalCalendar(':memory:');
+  try {
+    const port = calendar.asAgentPort();
+    const meeting = calendar.createUserEvent({...op, locked: true}).event;
+    vi.spyOn(port, 'listEvents').mockReturnValueOnce([meeting]).mockReturnValueOnce([]);
+    vi.spyOn(host.store, 'savePlan').mockImplementationOnce(() => { throw new Error('Stale proposal'); });
+    const session = createPlanningSession({store: host.store, calendar: port, now: host.now, onReplay() {}});
+    await session.receive('安排阅读', 'first', {...host, model: host.fastModel});
+    assert.match(errors[0], /数量/);
+    assert.match(errors[1], /冲突/);
+    assert.equal(errors[2], '工具暂时不可用。');
+    assert.equal(host.store.latestPlan(), undefined);
+    assert.deepEqual(calendar.listEvents(), [meeting]);
+  } finally {
+    calendar.close();
+    await host.close();
+  }
+});
+
 test('list_events returns notes only when requested and omits empty notes', async () => {
   const window = {start: tomorrowAt('14:00'), end: tomorrowAt('16:00')};
   const calls: Parameters<FauxResponseFactory>[0][] = [];
