@@ -42,6 +42,14 @@ npm.cmd start -- --data $data --now-file 2026-12-14T15:30:00+08:00
 - `npm.cmd run check:real`：按去重后的快、强模型 ID 各发 1 次有界短请求（最多 2 次，每次最多 64 输出 token，30 秒超时，无重试）。
 - `npm.cmd run check:planning-real`：默认运行 E04（新增与确认回读），可指定场景，如 `npm.cmd run check:planning-real -- E01 E05 --budget=12`。单轮最多 8 次请求或 120 秒，每请求最多 2048 输出 token、30 秒，无重试。全程默认共 8 次请求。批量运行前确认预算，`--all` 覆盖 E01–E11，`--budget=N` 上限为 80。
 
+## Agent 评测基线
+
+- `npm.cmd run eval:baseline` 使用离线 Mock，默认并发 4，14 道回归题和 10 道能力题各执行 5 次。Mock 仅验证评测链路。
+- `npm.cmd run eval:baseline -- --mode=real --model=flash --cases=R04 --trials=1 --budget=8` 用全新临时日历排障。也可用 `--tier=regression` 或 `--tier=capability` 筛选。真实全量仅在预算确认后运行，默认请求上限 500，确认和拒绝不调用模型。
+- `npm.cmd run eval:diff -- baseline.json candidate.json` 输出 Markdown。越权写入或原本全过的回归题退化返回 1，比较条件不一致或样本不完整返回 2。
+
+默认在 `.tmp/evals/` 下创建独立目录，输出 `report.md` 和 `snapshot.json`。失败与需语义复核的试验另存脱敏记录，`--details` 保存全部明细，`--out=<新目录>` 指定输出目录。正式归档前复核失败与语义样本，仅归档合成数据的聚合结果。真实模式可显式启用 `--export-traces`。
+
 ## 可选 OTLP 追踪
 
 默认关闭外部导出。在 `.env` 同时配置 `LANGFUSE_SECRET_KEY` 与 `LANGFUSE_PROJECT_ID`（或将 `OTEL_EXPORTER_OTLP_ENDPOINT` 指向本机 Phoenix `http://127.0.0.1:6006`），并通过 `npm.cmd run dev:console -- --otlp` 为真实模型会话开启导出。自动埋点仅含元数据与用量，不发送对话或日历正文。

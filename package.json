@@ -19,6 +19,8 @@
     "check:ui": "npm run build:console && node scripts/check-ui.ts",
     "check:real": "node scripts/check-real.ts",
     "check:planning-real": "node scripts/check-planning-real.ts",
+    "eval:baseline": "node scripts/evals/cli.ts",
+    "eval:diff": "node scripts/evals/diff.ts",
     "start": "node src/runtime/server.ts",
     "start:deepseek": "node src/runtime/server.ts --mode deepseek"
   },
