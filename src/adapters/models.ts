@@ -1,4 +1,5 @@
 import {createModels} from '@earendil-works/pi-ai/models';
+import type {AssistantMessageEventStream} from '@earendil-works/pi-ai';
 import {deepseekProvider} from '@earendil-works/pi-ai/providers/deepseek';
 import {
   fauxAssistantMessage,
@@ -19,12 +20,13 @@ export interface ConfiguredModels {
 }
 
 export interface ModelOptions {
+  beforeModelCall?: (model: string) => void;
   parentContext?: () => Context | undefined;
   offlineResponse?: FauxResponseFactory;
   boundedPlanning?: boolean;
 }
 
-// Offline hosts echo the latest user message. No tools are registered, so there are no tool calls to simulate.
+// Bare offline hosts echo input. Console hosts inject their own scripted tool calls.
 const respondOffline: FauxResponseFactory = request => {
   const user = request.messages.findLast(message => message.role === 'user');
   return fauxAssistantMessage('离线回显（非真实模型）：' + (user?.role === 'user' ? user.content : ''));
@@ -32,7 +34,7 @@ const respondOffline: FauxResponseFactory = request => {
 
 export function configureModels(
   offline: boolean,
-  onModelCall: () => void,
+  onModelCall: (model: string) => ((usage: {model: string; input: number; output: number}) => void) | undefined,
   env: Record<string, string | undefined> = process.env,
   tracer?: Tracer,
   options: ModelOptions = {},
@@ -45,16 +47,30 @@ export function configureModels(
     },
   });
 
+  // Observe provider requests here so compaction, retries and every leg of a tool loop share one budget.
+  function request(model: {provider: string; id: string}, start: () => AssistantMessageEventStream) {
+    const onUsage = onModelCall(model.id);
+    const stream = traceModelStream(tracer, model, start, options.parentContext?.());
+    if (onUsage) {
+      // Isolate this observer only. The harness still consumes the original stream, including provider failures.
+      void stream.result().then(({responseModel, model, usage}) => onUsage({
+        model: responseModel ?? model,
+        input: usage.input + usage.cacheRead + usage.cacheWrite,
+        output: usage.output,
+      })).catch(() => console.warn('未能记录本次模型用量。'));
+    }
+    return stream;
+  }
+
   if (offline) {
     const faux = fauxProvider();
     const base = faux.provider;
     models.setProvider({
       ...base,
-      streamSimple: (...args) => {
-        onModelCall();
+      streamSimple: (...args) => request(args[0], () => {
         faux.appendResponses([options.offlineResponse ?? respondOffline]);
-        return traceModelStream(tracer, args[0], () => base.streamSimple(...args), options.parentContext?.());
-      },
+        return base.streamSimple(...args);
+      }),
     });
     const ref: ModelRef = {provider: 'faux', modelId: 'faux-1'};
     return {
@@ -91,17 +107,15 @@ export function configureModels(
     ...provider,
     getModels: () => configured,
     streamSimple: ((...args: Parameters<typeof provider.streamSimple>) => {
-      onModelCall();
       if (options.boundedPlanning) {
         const timeout = AbortSignal.timeout(30_000);
         const signal = args[2]?.signal;
         args[2] = {
-          ...args[2], maxRetries: 0, maxTokens: 900, temperature: 0,
-          samplingParams: {...args[2]?.samplingParams, response_format: {type: 'json_object'}},
+          ...args[2], maxRetries: 0, maxTokens: 2048, temperature: 0,
           signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
         };
       }
-      return traceModelStream(tracer, args[0], () => provider.streamSimple(...args), options.parentContext?.());
+      return request(args[0], () => provider.streamSimple(...args));
     }) as typeof provider.streamSimple,
   });
 

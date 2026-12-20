@@ -18,8 +18,8 @@ const modeSchema = z.enum(['mock', 'flash', 'pro']);
 const eventId = z.string().min(1).max(100);
 const decision = z.strictObject({
   eventId,
-  action: z.enum(['confirm', 'reject']),
-  proposalId: z.string().regex(/^[a-f0-9]{12}$/),
+  action: z.enum(['confirm', 'reject', 'verify', 'close']),
+  proposalId: z.union([z.uuid(), z.string().regex(/^[a-f0-9]{12}$/)]),
   version: z.int().positive(),
 });
 
@@ -215,9 +215,9 @@ export function createConsole(settings: Settings) {
     const s = get(req.params);
     const {notes, ...hard} = z
       .strictObject({
-        quietHours: TimeWindowSchema,
-        dailyCapMinutes: z.int(),
-        bufferMinutes: z.int(),
+        quietHours: TimeWindowSchema.optional(),
+        dailyCapMinutes: z.int().optional(),
+        bufferMinutes: z.int().optional(),
         notes: z.array(z.string()),
       })
       .parse(req.body);

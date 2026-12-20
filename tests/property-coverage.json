@@ -5,7 +5,9 @@
         "intervalsOverlap",
         "findOverlappingEvents",
         "canAgentMutateEvent",
-        "validateSameDayInterval"
+        "validateSameDayInterval",
+        "CalendarChangesSchema",
+        "assertBatchFits"
       ],
       "exempt": {
         "CalendarDomainError": "错误类型声明，没有独立规则。",
@@ -31,26 +33,8 @@
         "ALLOWED_ENV_KEYS": "允许键常量，由 loadEnv 的属性测试检查其约束。"
       }
     },
-    "src/core/planning-preferences.ts": {
-      "property": ["PlanConstraints"],
-      "deferred": {
-        "deadlineClocks": "PR A 中文时刻正则。按拍板 2 本轮不改，PR B 受限模型抽取稳定后再决定是否统一。",
-        "reviewPreferences": "PR A 偏好正则复核。按拍板 2 本轮不改，PR B 受限模型抽取稳定后再决定是否统一。"
-      }
-    },
     "src/core/planning.ts": {
-      "property": ["needsClarification", "planPreferences"],
-      "exempt": {
-        "IntentSchema": "模型输出结构声明。数值约束复用已属性测试的 PlanConstraints。"
-      },
-      "deferred": {
-        "reviewGoal": "依赖中文日期与偏好正则。按拍板 2 与 PR B 的受限模型抽取一起处理。",
-        "resolveDeadline": "确定性截止时间计算，纳入 PR B 确定性底座属性测试审计。",
-        "revisedDeadline": "确定性截止时间修订，纳入 PR B 确定性底座属性测试审计。",
-        "planWindow": "确定性排期窗口，纳入 PR B 确定性底座属性测试审计。",
-        "schedule": "确定性排期，纳入 PR B 确定性底座属性测试审计。",
-        "stillFits": "确定性写前复核，纳入 PR B 确定性底座属性测试审计。"
-      }
+      "property": ["ToolTime", "QueryWindow", "resolveDate", "ProposalInput"]
     },
     "src/core/schemas.ts": {
       "property": ["TimeWindowSchema", "HardPreferencesSchema"],

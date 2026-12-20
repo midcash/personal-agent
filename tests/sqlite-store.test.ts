@@ -48,12 +48,12 @@ describe('ControlPlaneStore (SQLite dedup and preferences)', () => {
       assert.equal(store.recordInboundEventOnce('feishu-ev-1'), true);
       assert.equal(store.recordInboundEventOnce('feishu-ev-1'), false);
       assert.equal(store.recordInboundEventOnce('feishu-ev-2'), true);
-      assert.deepEqual(store.getHardPreferences(), DEFAULT_HARD_PREFERENCES);
+      assert.equal(store.getHardPreferences(), undefined);
       assert.equal(store.saveHardPreferences({...DEFAULT_HARD_PREFERENCES, dailyCapMinutes: 150}).dailyCapMinutes, 150);
       store.close();
       store = openControlPlaneStore(dbPath);
       assert.equal(store.recordInboundEventOnce('feishu-ev-2'), false);
-      assert.equal(store.getHardPreferences().dailyCapMinutes, 150);
+      assert.equal(store.getHardPreferences()?.dailyCapMinutes, 150);
     } finally {
       store.close();
     }

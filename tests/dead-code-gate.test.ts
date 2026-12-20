@@ -55,6 +55,17 @@ describe('dead-code gate (knip)', {timeout: 60_000}, () => {
     expect(knip(dir, PRODUCTION_RUN)).toEqual({status: 0, output: ''});
   });
 
+  test('recognizes the external ego-browser CLI but still flags unlisted executables', () => {
+    const run = (binary:string) => knip(project({
+      'src/runtime/server.ts': PROJECT['src/runtime/server.ts'] +
+        "import {spawnSync} from 'node:child_process';\nspawnSync('" + binary + "', ['nodejs']);\n",
+    }), DEFAULT_RUN);
+    expect(run('ego-browser')).toEqual({status:0, output:''});
+    const typo = run('ego-browser-typo');
+    expect(typo.status).toBe(1);
+    expect(typo.output).toContain('ego-browser-typo');
+  });
+
   test('without the declared entries the production run reports live servers and the web app as unused', () => {
     const {entry: _entry, ...rest} = JSON.parse(CONFIG);
     const {status, output} = knip(project({'knip.json': JSON.stringify(rest)}), PRODUCTION_RUN);

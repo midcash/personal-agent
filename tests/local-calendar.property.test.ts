@@ -3,6 +3,8 @@ import {describe, test} from 'vitest';
 import fc from 'fast-check';
 import {
   CalendarDomainError,
+  CalendarChangesSchema,
+  assertBatchFits,
   canAgentMutateEvent,
   findOverlappingEvents,
   intervalsOverlap,
@@ -26,6 +28,27 @@ const sameDayIntervalArb = fc
   });
 
 describe('core calendar deterministic property tests', () => {
+  test('CalendarChangesSchema rejects untrusted fields and final-state overlap is independent of order', () => {
+    fc.assert(
+      fc.property(sameDayIntervalArb, sameDayIntervalArb, fc.constantFrom('locked', 'approval', 'source', 'idempotencyKey'),
+        (a, b, field) => {
+          const first = {kind: 'create', title: 'A', ...a} as const;
+          const second = {kind: 'create', title: 'B', ...b} as const;
+          assert.ok(!CalendarChangesSchema.safeParse([{...first, [field]: 'injected'}]).success);
+          for (const changes of [[first, second], [second, first]]) {
+            assert.ok(CalendarChangesSchema.safeParse(changes).success);
+            const validate = () => assertBatchFits(changes, [], baseMs - 1);
+            if (Date.parse(a.start) < Date.parse(b.end) && Date.parse(b.start) < Date.parse(a.end)) {
+              assert.throws(validate, err => err instanceof CalendarDomainError && err.code === 'overlap');
+            } else {
+              validate();
+            }
+          }
+        }),
+      pbtParams({numRuns: 100, seedOffset: 445}),
+    );
+  });
+
   test('intervalsOverlap is symmetric, reflexive, and false for touching half-open boundaries', () => {
     fc.assert(
       fc.property(sameDayIntervalArb, sameDayIntervalArb, (a, b) => {

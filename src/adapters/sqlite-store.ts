@@ -2,7 +2,6 @@ import {DatabaseSync} from 'node:sqlite';
 import type {Plan, Replay} from '../core/planning.ts';
 import {currentTimeMs, nowInDefaultZone} from '../core/calendar-time.ts';
 import {
-  DEFAULT_HARD_PREFERENCES,
   HardPreferencesSchema,
   SoftStyleMemorySchema,
   type HardPreferences,
@@ -62,7 +61,7 @@ export interface ControlPlaneStore {
   recordInboundEventOnce(eventId: string): boolean;
 
   /** Hard preferences and soft style memory. */
-  getHardPreferences(): HardPreferences;
+  getHardPreferences(): HardPreferences | undefined;
   saveHardPreferences(prefs: HardPreferences): HardPreferences;
   getSoftStyleMemory(): SoftStyleMemory;
   saveSoftStyleMemory(memory: SoftStyleMemory): SoftStyleMemory;
@@ -129,11 +128,11 @@ export function openControlPlaneStore(
     });
   }
 
-  function getHardPreferences(): HardPreferences {
+  function getHardPreferences(): HardPreferences | undefined {
     const row = db.prepare("SELECT value_json FROM user_preferences WHERE pref_key = 'hard'").get() as
       | {value_json: string}
       | undefined;
-    if (!row) return DEFAULT_HARD_PREFERENCES;
+    if (!row) return undefined;
     return HardPreferencesSchema.parse(JSON.parse(row.value_json));
   }
 
@@ -161,16 +160,34 @@ export function openControlPlaneStore(
     return valid;
   }
 
+  // Old cards are display-only. Do not rewrite historical JSON or authorize a legacy plan.
+  function loadPlan(raw: string): Plan {
+    const value = JSON.parse(raw);
+    if (Array.isArray(value.changes)) return value;
+    const slots = Array.isArray(value.slots) ? value.slots : [];
+    const pending = value.status === 'writing' || value.status === 'unresolved';
+    const closed = value.status === 'closed' || getMeta('legacy.closed.' + value.id) === String(value.version);
+    return {
+      id: value.id, version: value.version, summary: '历史提案（只读） · ' + (value.goal?.goal ?? ''),
+      legacy:true, deadline: value.deadline,
+      status: closed ? 'closed' : pending ? 'unresolved' : value.status === 'done' ? 'done' : 'invalid',
+      changes: slots.map((s: {title:string;start:string;end:string}) =>
+        ({kind:'create', title:s.title, start:s.start, end:s.end})),
+      before: slots.map(() => null),
+    };
+  }
+
   return {
     listPlans() {
       return db.prepare('SELECT state_json FROM planning_proposals ORDER BY version').all()
-        .map(row => JSON.parse(String(row.state_json)) as Plan);
+        .map(row => loadPlan(String(row.state_json)));
     },
     latestPlan() {
       const row = db.prepare('SELECT state_json FROM planning_proposals ORDER BY version DESC LIMIT 1').get();
-      return row ? JSON.parse(String(row.state_json)) as Plan : undefined;
+      return row ? loadPlan(String(row.state_json)) : undefined;
     },
     savePlan(plan) {
+      if (plan.legacy) throw new Error('Legacy plans are read-only');
       const result = db.prepare(`INSERT INTO planning_proposals (version, proposal_id, state_json) VALUES (?, ?, ?)
         ON CONFLICT(version) DO UPDATE SET state_json = excluded.state_json
         WHERE proposal_id = excluded.proposal_id`).run(plan.version, plan.id, JSON.stringify(plan));

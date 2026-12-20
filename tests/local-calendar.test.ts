@@ -102,7 +102,7 @@ describe('LocalCalendar (SQLite unified persistent calendar)', () => {
   test('AgentCalendarPort enforces least privilege, lock protection, soft-delete guard, and idempotency', () => {
     const {dbPath, cleanup} = tempDb();
     try {
-      const cal = openLocalCalendar(dbPath);
+      const cal = openLocalCalendar(dbPath, {now: () => Date.parse('2026-12-15T08:00:00+08:00')});
       try {
         const agent = cal.asAgentPort();
         for (const forbidden of ['softDeleteEvent', 'restoreEvent', 'updateUserEvent', 'deleteEvent', 'close']) {
@@ -115,7 +115,18 @@ describe('LocalCalendar (SQLite unified persistent calendar)', () => {
           end: '2026-12-15T10:00:00+08:00',
         }).event;
 
-        const approval = {approvalId: 'appr-001', confirmedAt: '2026-12-15T13:55:00+08:00'};
+        const approval = {approvalId: 'appr-001', confirmedAt: '2026-12-15T08:00:00+08:00'};
+        const firstReceipt = {...approval, approvalId: 'create-001'};
+        assert.throws(
+          () => agent.createEvent({
+            title: '未确认的创建',
+            start: '2026-12-15T14:00:00+08:00',
+            end: '2026-12-15T14:30:00+08:00',
+            idempotencyKey: 'unconfirmed',
+            approval: {...approval, approvalId: ''},
+          }),
+          err => err instanceof CalendarDomainError && err.code === 'approval_required',
+        );
 
         // Agent cannot mutate locked user event even with an approval receipt.
         assert.throws(
@@ -133,6 +144,7 @@ describe('LocalCalendar (SQLite unified persistent calendar)', () => {
 
         // Agent creates unlocked event idempotently with full UUID.
         const created1 = agent.createEvent({
+          approval: firstReceipt,
           title: '整理术语表',
           start: '2026-12-15T14:00:00+08:00',
           end: '2026-12-15T14:30:00+08:00',
@@ -140,6 +152,7 @@ describe('LocalCalendar (SQLite unified persistent calendar)', () => {
         });
         assert.match(created1.id, /^agent-ev-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
         const created2 = agent.createEvent({
+          approval: firstReceipt,
           title: '整理术语表',
           start: '2026-12-15T14:00:00+08:00',
           end: '2026-12-15T14:30:00+08:00',
@@ -153,6 +166,7 @@ describe('LocalCalendar (SQLite unified persistent calendar)', () => {
         assert.throws(
           () =>
             agent.createEvent({
+              approval: firstReceipt,
               title: '完全不同的任务',
               start: '2026-12-15T14:00:00+08:00',
               end: '2026-12-15T14:30:00+08:00',
@@ -161,6 +175,7 @@ describe('LocalCalendar (SQLite unified persistent calendar)', () => {
           err => err instanceof CalendarDomainError && err.code === 'idempotency_conflict',
         );
         const createdB = agent.createEvent({
+          approval: {...approval, approvalId: 'create-002'},
           title: '第二项任务',
           start: '2026-12-15T16:00:00+08:00',
           end: '2026-12-15T16:30:00+08:00',
@@ -222,7 +237,7 @@ describe('LocalCalendar (SQLite unified persistent calendar)', () => {
               title: '越权改名',
               expectedVersion: 3,
               idempotencyKey: 'agent-move-2',
-              approval,
+              approval: {...approval, approvalId: 'move-002'},
             }),
           err => err instanceof CalendarDomainError && err.code === 'locked',
         );
@@ -236,7 +251,7 @@ describe('LocalCalendar (SQLite unified persistent calendar)', () => {
               title: '越权改已删日程',
               expectedVersion: 5,
               idempotencyKey: 'agent-move-3',
-              approval,
+              approval: {...approval, approvalId: 'move-003'},
             }),
           err => err instanceof CalendarDomainError && err.code === 'already_deleted',
         );
@@ -247,4 +262,27 @@ describe('LocalCalendar (SQLite unified persistent calendar)', () => {
       cleanup();
     }
   });
+});
+
+test('SQLite reads complete titles and notes with embedded NUL on edit, restart, delete and restore',()=>{
+  const {dbPath,cleanup}=tempDb();
+  let calendar=openLocalCalendar(dbPath);
+  const title='摘要\u0000下半段📆';
+  const description='一段\n\u0000尾注';
+  try{
+    const {event}=calendar.createUserEvent({title,description,start:'2026-12-15T10:00:00+08:00',end:'2026-12-15T11:00:00+08:00'});
+    assert.deepEqual(calendar.listEvents(),[event]);
+    const edited=calendar.updateUserEvent(event.id,{title:'\u0000📚终点',expectedVersion:1}).event;
+    assert.equal(edited.description,description);
+    calendar.close();
+    calendar=openLocalCalendar(dbPath);
+    assert.deepEqual(calendar.getEvent(event.id),edited);
+    const deleted=calendar.softDeleteEvent(event.id,2);
+    assert.deepEqual(calendar.listDeletedEvents(),[deleted]);
+    calendar.restoreEvent(event.id,3);
+    assert.equal(calendar.getEvent(event.id)?.title,edited.title);
+    assert.equal(calendar.getEvent(event.id)?.description,description);
+  }finally{
+    calendar.close();cleanup();
+  }
 });

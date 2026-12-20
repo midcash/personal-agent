@@ -1,0 +1,6 @@
+[
+  {"op":"click","target":"新建日程"},
+  {"op":"type","target":"title","value":"摘要\u0000下半段📆"},
+  {"op":"type","target":"description","value":"一段\n\u0000尾注"},
+  {"op":"click","target":"添加日程","hits":4}
+]

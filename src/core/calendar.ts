@@ -1,6 +1,6 @@
 import {z} from 'zod';
 import {DEFAULT_TIME_ZONE, instant, nowInDefaultZone, range} from './calendar-time.ts';
-import type {CalendarTimeWindow, CreateStudyEventInput} from './ports.ts';
+import type {CalendarTimeWindow} from './ports.ts';
 
 type CalendarErrorCode =
   | 'not_found'
@@ -9,6 +9,9 @@ type CalendarErrorCode =
   | 'already_deleted'
   | 'not_deleted'
   | 'invalid_interval'
+  | 'invalid_batch'
+  | 'overlap'
+  | 'rejected'
   | 'approval_required'
   | 'idempotency_conflict';
 
@@ -66,28 +69,57 @@ export const CalendarUpdateApprovalSchema = z.strictObject({
   }, 'Expected a valid confirmedAt timestamp with offset'),
 });
 
-type CalendarUpdateApproval = z.infer<typeof CalendarUpdateApprovalSchema>;
+const eventFields = {
+  title: z.string().trim().min(1).max(120),
+  start: z.string(),
+  end: z.string(),
+  description: z.string().max(1000).optional(),
+};
 
-export interface AgentUpdateEventInput {
+// A model may suggest values only. IDs of new events, locks and receipts are server-owned.
+export const CalendarChangesSchema = z.array(z.discriminatedUnion('kind', [
+  z.strictObject({kind: z.literal('create'), ...eventFields}),
+  z.strictObject({
+    kind: z.literal('update'),
+    id: z.string().min(1),
+    expectedVersion: z.int().positive(),
+    ...eventFields,
+  }),
+])).min(1).max(8);
+
+export type CalendarChange = z.infer<typeof CalendarChangesSchema>[number];
+
+interface ApprovedRequest {
+  readonly idempotencyKey: string;
+  readonly approval: z.infer<typeof CalendarUpdateApprovalSchema>;
+}
+
+export interface CalendarBatch extends ApprovedRequest {
+  readonly changes: CalendarChange[];
+}
+
+type AgentCreateEventInput = ApprovedRequest & Omit<Extract<CalendarChange, {kind: 'create'}>, 'kind'>;
+
+interface AgentUpdateEventInput extends ApprovedRequest {
   readonly id: string;
   readonly title?: string;
   readonly start?: string;
   readonly end?: string;
   readonly description?: string;
   readonly expectedVersion: number;
-  readonly idempotencyKey: string;
-  /** Explicit user confirmation receipt required before an Agent update can commit. */
-  readonly approval: CalendarUpdateApproval;
 }
 
 /**
  * Minimal-privilege calendar port exposed to control-plane / Agent layers.
- * Agents can query, idempotently create unlocked events, and apply user-approved updates to unlocked events.
+ * Only the server-side confirmation handler may apply changes. All writes require a receipt.
  * Agents cannot delete, restore, lock, or unlock events.
  */
 export interface AgentCalendarPort {
   listEvents(window: CalendarTimeWindow): LocalCalendarEvent[];
-  createEvent(input: CreateStudyEventInput): LocalCalendarEvent;
+  getEvent(id: string): LocalCalendarEvent | undefined;
+  applyBatch(input: CalendarBatch): LocalCalendarEvent[];
+  readBatch(input: CalendarBatch): LocalCalendarEvent[] | undefined;
+  createEvent(input: AgentCreateEventInput): LocalCalendarEvent;
   updateUnlockedEvent(input: AgentUpdateEventInput): LocalCalendarEvent;
 }
 
@@ -133,5 +165,40 @@ export function validateSameDayInterval(start: string, end: string): [string, st
     return [normalizedStart, normalizedEnd];
   } catch {
     throw new CalendarDomainError('invalid_interval', '请选择同一天的有效起止时间');
+  }
+}
+
+/** Validate the final calendar, not transient overlaps while moving several events. */
+export function assertBatchFits(changes: CalendarChange[], events: LocalCalendarEvent[], now: number): void {
+  if (!CalendarChangesSchema.safeParse(changes).success) {
+    throw new CalendarDomainError('invalid_batch', '请提交 1 到 8 项合法的日程变更');
+  }
+  const targets = new Set<string>();
+  for (const change of changes) {
+    validateSameDayInterval(change.start, change.end);
+    // The confirmation card displays the supplied wall clock as UTC+8.
+    if (!change.start.endsWith('+08:00') || !change.end.endsWith('+08:00')) {
+      throw new CalendarDomainError('invalid_interval', '请使用带 +08:00 偏移的日程时间');
+    }
+    const [start, end] = range(change.start, change.end);
+    if (!Number.isFinite(now) || start <= now || start % 60_000 || end % 60_000) {
+      throw new CalendarDomainError('invalid_interval', '请选择未来的整分钟时段');
+    }
+    if (change.kind === 'create') continue;
+    if (targets.has(change.id)) throw new CalendarDomainError('invalid_batch', '同一日程不能重复修改');
+    const event = events.find(item => item.id === change.id);
+    if (!event) throw new CalendarDomainError('not_found', '日程不存在');
+    if (event.deletedAt) throw new CalendarDomainError('already_deleted', '日程已删除');
+    if (!canAgentMutateEvent(event)) throw new CalendarDomainError('locked', '日程已锁定，Agent 无权修改');
+    if (event.version !== change.expectedVersion) throw new CalendarDomainError('version_conflict', '日程版本已变化');
+    targets.add(change.id);
+  }
+
+  const occupied: Pick<CalendarChange, 'start' | 'end'>[] = events.filter(e => !e.deletedAt && !targets.has(e.id));
+  for (const change of changes) {
+    if (occupied.some(e => intervalsOverlap(change.start, change.end, e.start, e.end))) {
+      throw new CalendarDomainError('overlap', '变更后的日程存在时间冲突，请重新规划');
+    }
+    occupied.push(change);
   }
 }

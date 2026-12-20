@@ -106,15 +106,21 @@ svg{display:block;flex:none}
 .proposal .badge{font-size:12px;color:var(--weak)}
 .proposal header{margin:0 2px 10px}
 .task{display:flex;justify-content:flex-start;gap:10px;padding:7px 6px;width:100%;min-height:39px;font-size:13px;text-align:left;white-space:normal}
-.task span:first-child{flex:1}
-.task time{font-size:12px;color:var(--sub);white-space:nowrap}
-.task:before{content:'';display:block;border-radius:3px;width:3px;height:17px;background:var(--edge);flex:none}
-.task.selected,.task.selected:hover:not(:disabled){background:var(--fill);color:var(--text)}
+.task .change{flex:1;min-width:0;overflow-wrap:anywhere;line-height:1.6}
+.change>span,.previous>span,.change time{display:block}
+.change small{padding:1px 6px;margin-right:6px;border-radius:5px;color:var(--text);background:var(--fill)}
+.change .previous{color:var(--weak);margin-bottom:5px}
+.previous small{background:var(--grey-fill);color:var(--grey)}
+.task time,.change-note{font-size:12px;color:var(--sub)}
+.change-note{white-space:pre-wrap}
+.task:before{content:'';display:block;border-radius:3px;width:3px;align-self:stretch;background:var(--edge);flex:none}
+.task+.task{margin-top:3px}
+.trace-line{overflow-wrap:anywhere}
 .proposal footer{border-top:1px solid var(--line);margin-top:10px;padding-top:11px;gap:7px}
 .proposal footer small{margin-right:auto}
 .history{margin:14px 0;font-size:13px;color:var(--weak);border-left:2px solid var(--line);padding-left:10px}
 .history summary{line-height:26px}
-.history div{padding:3px 0}
+.history .outline{margin-top:5px}
 .response{margin:12px 0 0}
 .compose{padding:5px 0 19px;flex-shrink:0}
 .strip{padding:6px 8px;font-size:12px;color:var(--weak);min-height:34px}
@@ -284,9 +290,7 @@ button svg.lucide[width="24"]{width:16px;height:16px;stroke-width:1.65}
 .model select option{background:var(--bg)}
 .trace summary{display:flex;padding-left:4px;align-items:center;gap:6px;color:var(--weak);font-size:12px;min-height:26px}
 .trace[open] summary svg:last-child{transform:rotate(90deg)}
-.plan-detail{margin:0 2px 10px}.plan-detail h3{gap:5px}.plan-detail h3 svg{color:var(--weak)}
-.plan-detail[open] svg{transform:rotate(180deg)}.outputs{font-size:12px;color:var(--weak);margin:8px 0;line-height:1.9}
-.plan-detail div,.answer p{white-space:pre-wrap;overflow-wrap:anywhere}
+.answer p{white-space:pre-wrap;overflow-wrap:anywhere}
 .wallpaper,.pane,#calendar{width:100%;height:100%;min-height:0;min-width:0}
 .tab-group{gap:2px}
 .pane+.pane:not([hidden]){border-left:1px solid var(--line)}

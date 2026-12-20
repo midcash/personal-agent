@@ -4,16 +4,16 @@ import {
   CalendarDomainError,
   CalendarUpdateApprovalSchema,
   LocalCalendarEventSchema,
-  canAgentMutateEvent,
+  assertBatchFits,
+  CalendarChangesSchema,
   findOverlappingEvents,
   intervalsOverlap,
   type AgentCalendarPort,
-  type AgentUpdateEventInput,
+  type CalendarBatch,
   type LocalCalendarEvent,
 } from '../core/calendar.ts';
 import {DEFAULT_TIME_ZONE, currentTimeMs, instant, nowInDefaultZone, range} from '../core/calendar-time.ts';
-import type {CalendarTimeWindow, CreateStudyEventInput, PlanningCalendar} from '../core/ports.ts';
-import type {CalendarEvent} from '../core/schemas.ts';
+import type {CalendarTimeWindow} from '../core/ports.ts';
 
 export const LOCAL_AGENT_CALENDAR_ID = 'local-agent';
 export const LOCAL_USER_CALENDAR_ID = 'local-user';
@@ -43,15 +43,22 @@ CREATE TABLE IF NOT EXISTS calendar_idempotency (
   event_id TEXT NOT NULL,
   recorded_at TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS calendar_receipts ON calendar_idempotency (approval_id);
 `;
+
+// Node 22's SQLite TEXT reader stops at embedded NUL. Read free text as bytes to
+// preserve every UTF-8 character, including in existing databases.
+const EVENT_SELECT = `SELECT id, CAST(title AS BLOB) AS title, start_iso, end_iso, time_zone,
+  CAST(description AS BLOB) AS description, source, locked, version, created_at, updated_at, deleted_at
+  FROM calendar_events`;
 
 type EventRow = {
   id: string;
-  title: string;
+  title: Uint8Array;
   start_iso: string;
   end_iso: string;
   time_zone: string;
-  description: string | null;
+  description: Uint8Array | null;
   source: 'user' | 'agent';
   locked: number;
   version: number;
@@ -61,6 +68,7 @@ type EventRow = {
 };
 
 type IdempotencyRow = {
+  idempotency_key: string;
   operation: 'create' | 'update';
   target_id: string | null;
   request_hash: string;
@@ -105,37 +113,24 @@ export interface LocalCalendar {
   softDeleteEvent(id: string, expectedVersion?: number): LocalCalendarEvent;
   restoreEvent(id: string, expectedVersion?: number): EventMutationResult;
   asAgentPort(): AgentCalendarPort;
-  asPlanningPort(): PlanningCalendar;
   close(): void;
 }
 
 function fromRow(row: EventRow): LocalCalendarEvent {
   return LocalCalendarEventSchema.parse({
     id: row.id,
-    title: row.title,
+    title: Buffer.from(row.title).toString('utf8'),
     start: row.start_iso,
     end: row.end_iso,
     timeZone: row.time_zone,
-    description: row.description ?? undefined,
+    description: row.description === null ? undefined : Buffer.from(row.description).toString('utf8'),
     source: row.source,
     locked: row.locked === 1,
     version: row.version,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
-    deletedAt: row.deleted_at ?? undefined,
+    ...(row.deleted_at ? {deletedAt: row.deleted_at} : {}),
   });
-}
-
-function toLegacyCalendarEvent(event: LocalCalendarEvent): CalendarEvent {
-  return {
-    id: event.id,
-    calendarId: event.source === 'agent' ? LOCAL_AGENT_CALENDAR_ID : LOCAL_USER_CALENDAR_ID,
-    title: event.title,
-    start: event.start,
-    end: event.end,
-    timeZone: event.timeZone,
-    description: event.description,
-  };
 }
 
 function sortByStart(events: LocalCalendarEvent[]): LocalCalendarEvent[] {
@@ -160,8 +155,8 @@ export function openLocalCalendar(dbPath: string, options: LocalCalendarOptions 
 
   const nowIso = () => nowInDefaultZone(now());
 
-  function runTx<T>(fn: () => T): T {
-    db.exec('BEGIN IMMEDIATE');
+  function runTx<T>(fn: () => T, begin: 'BEGIN' | 'BEGIN IMMEDIATE' = 'BEGIN IMMEDIATE'): T {
+    db.exec(begin);
     try {
       const value = fn();
       db.exec('COMMIT');
@@ -173,7 +168,7 @@ export function openLocalCalendar(dbPath: string, options: LocalCalendarOptions 
   }
 
   function loadAllActive(): LocalCalendarEvent[] {
-    const rows = db.prepare('SELECT * FROM calendar_events WHERE deleted_at IS NULL').all() as EventRow[];
+    const rows = db.prepare(EVENT_SELECT + ' WHERE deleted_at IS NULL').all() as EventRow[];
     return sortByStart(rows.map(fromRow));
   }
 
@@ -186,13 +181,13 @@ export function openLocalCalendar(dbPath: string, options: LocalCalendarOptions 
 
   function listDeletedEvents(): LocalCalendarEvent[] {
     const rows = db
-      .prepare('SELECT * FROM calendar_events WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC, id ASC')
+      .prepare(EVENT_SELECT + ' WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC, id ASC')
       .all() as EventRow[];
     return rows.map(fromRow);
   }
 
   function getEvent(id: string): LocalCalendarEvent | undefined {
-    const row = db.prepare('SELECT * FROM calendar_events WHERE id = ?').get(id) as EventRow | undefined;
+    const row = db.prepare(EVENT_SELECT + ' WHERE id = ?').get(id) as EventRow | undefined;
     return row ? fromRow(row) : undefined;
   }
 
@@ -215,32 +210,6 @@ export function openLocalCalendar(dbPath: string, options: LocalCalendarOptions 
       event.updatedAt,
       event.deletedAt ?? null,
     );
-  }
-
-  function checkIdempotency(
-    key: string,
-    operation: 'create' | 'update',
-    targetId: string | null,
-    requestHash: string,
-  ): LocalCalendarEvent | undefined {
-    const existing = db
-      .prepare(
-        'SELECT operation, target_id, request_hash, approval_id, event_id FROM calendar_idempotency WHERE idempotency_key = ?',
-      )
-      .get(key) as IdempotencyRow | undefined;
-    if (!existing) return undefined;
-    if (
-      existing.operation !== operation ||
-      existing.target_id !== targetId ||
-      existing.request_hash !== requestHash
-    ) {
-      throw new CalendarDomainError('idempotency_conflict', '幂等键已被其他操作或不同请求内容占用');
-    }
-    const found = getEvent(existing.event_id);
-    if (!found) {
-      throw new CalendarDomainError('idempotency_conflict', '幂等记录关联的日程不存在');
-    }
-    return found;
   }
 
   function createUserEvent(input: CreateUserEventInput): EventMutationResult {
@@ -352,127 +321,104 @@ export function openLocalCalendar(dbPath: string, options: LocalCalendarOptions 
     });
   }
 
-  function createAgentEvent(input: CreateStudyEventInput): LocalCalendarEvent {
-    return runTx(() => {
-      const requestHash = digestRequest({
-        operation: 'create',
-        title: input.title.trim(),
-        start: input.start,
-        end: input.end,
-        timeZone: input.timeZone ?? DEFAULT_TIME_ZONE,
-        description: input.description ?? null,
-      });
-      const replayed = checkIdempotency(input.idempotencyKey, 'create', null, requestHash);
-      if (replayed) return replayed;
+  function receiptFor(batch: CalendarBatch) {
+    const {idempotencyKey} = batch;
+    const approval = CalendarUpdateApprovalSchema.safeParse(batch.approval);
+    if (!approval.success) {
+      throw new CalendarDomainError('approval_required', '写入日程前必须持有有效的用户确认凭证');
+    }
+    const changes = CalendarChangesSchema.safeParse(batch.changes);
+    if (!changes.success || typeof idempotencyKey !== 'string' || !idempotencyKey.trim()) {
+      throw new CalendarDomainError('invalid_batch', '无效的日程变更或幂等键');
+    }
+    const requestHash = digestRequest({idempotencyKey, approval: approval.data, changes: changes.data});
+    return changes.data.map((change, index) => ({
+      change,
+      approvalId: approval.data.approvalId,
+      requestHash,
+      // The first row occupies the original key, including across upgrades from single writes.
+      key: index === 0 ? idempotencyKey : digestRequest({idempotencyKey, index}),
+      target: change.kind === 'update' ? change.id : null,
+    }));
+  }
 
-      const stamp = nowIso();
-      const created = LocalCalendarEventSchema.parse({
-        id: `agent-ev-${randomUUID()}`,
-        title: input.title,
-        start: input.start,
-        end: input.end,
-        timeZone: input.timeZone ?? DEFAULT_TIME_ZONE,
-        description: input.description,
-        source: 'agent',
-        locked: false,
-        version: 1,
-        createdAt: stamp,
-        updatedAt: stamp,
-      });
-      insertEvent(created);
-      db.prepare(
-        `INSERT INTO calendar_idempotency
-          (idempotency_key, operation, target_id, request_hash, approval_id, event_id, recorded_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      ).run(input.idempotencyKey, 'create', null, requestHash, null, created.id, stamp);
-      return created;
+  function readReceipt(receipt: ReturnType<typeof receiptFor>): LocalCalendarEvent[] | undefined {
+    const rows = db.prepare(
+      'SELECT * FROM calendar_idempotency WHERE approval_id = ? OR idempotency_key = ?',
+    ).all(receipt[0].approvalId, receipt[0].key) as IdempotencyRow[];
+    if (!rows.length) return undefined;
+    const conflict = () => new CalendarDomainError('idempotency_conflict', '确认凭证或幂等键已绑定其他变更');
+    if (rows.length !== receipt.length) throw conflict();
+    return receipt.map(({key, target, requestHash, approvalId, change}) => {
+      const row = rows.find(item => item.idempotency_key === key);
+      if (!row || row.operation !== change.kind || row.target_id !== target ||
+          row.request_hash !== requestHash || row.approval_id !== approvalId) throw conflict();
+      const event = getEvent(row.event_id);
+      if (!event) throw new CalendarDomainError('idempotency_conflict', '幂等记录关联的日程不存在');
+      return event;
     });
   }
 
-  function updateUnlockedAgentEvent(input: AgentUpdateEventInput): LocalCalendarEvent {
-    const parsedApproval = CalendarUpdateApprovalSchema.safeParse(input.approval);
-    if (!parsedApproval.success) {
-      throw new CalendarDomainError('approval_required', 'Agent 修改日程前必须持有有效的用户确认凭证');
-    }
-    const approval = parsedApproval.data;
-
+  function applyBatch(input: CalendarBatch): LocalCalendarEvent[] {
+    const receipt = receiptFor(input);
     return runTx(() => {
-      const requestHash = digestRequest({
-        operation: 'update',
-        id: input.id,
-        title: input.title ?? null,
-        start: input.start ?? null,
-        end: input.end ?? null,
-        description: input.description ?? null,
-        expectedVersion: input.expectedVersion,
-        approvalId: approval.approvalId,
-      });
-      const replayed = checkIdempotency(input.idempotencyKey, 'update', input.id, requestHash);
+      const replayed = readReceipt(receipt);
       if (replayed) return replayed;
-
-      const existing = getEvent(input.id);
-      if (!existing) throw new CalendarDomainError('not_found', '日程不存在');
-      if (existing.deletedAt) throw new CalendarDomainError('already_deleted', '日程已删除，Agent 无权恢复或修改');
-      if (!canAgentMutateEvent(existing)) throw new CalendarDomainError('locked', '日程已锁定，Agent 无权修改');
-      if (existing.version !== input.expectedVersion) {
-        throw new CalendarDomainError('version_conflict', '日程版本已变化，请重新核对');
+      const events = loadAllActive();
+      for (const {target} of receipt) {
+        if (!target) continue;
+        const event = getEvent(target);
+        if (event?.deletedAt) throw new CalendarDomainError('already_deleted', '日程已删除');
       }
-      const stamp = nowIso();
-      const updated = LocalCalendarEventSchema.parse({
-        ...existing,
-        title: input.title ?? existing.title,
-        start: input.start ?? existing.start,
-        end: input.end ?? existing.end,
-        description: input.description ?? existing.description,
-        version: existing.version + 1,
-        updatedAt: stamp,
+      const at = now();
+      assertBatchFits(receipt.map(item => item.change), events, at);
+      const stamp = nowInDefaultZone(at);
+      return receipt.map(({key, target, change, requestHash, approvalId}) => {
+        let event: LocalCalendarEvent;
+        if (change.kind === 'create') {
+          event = LocalCalendarEventSchema.parse({
+            ...change, description: change.description, id: `agent-ev-${randomUUID()}`, source: 'agent', locked: false, version: 1,
+            createdAt: stamp, updatedAt: stamp,
+          });
+          insertEvent(event);
+        } else {
+          const current = events.find(item => item.id === change.id)!;
+          event = LocalCalendarEventSchema.parse({
+            ...current, ...change, description: change.description ?? current.description,
+            version: current.version + 1, updatedAt: stamp,
+          });
+          db.prepare(
+            `UPDATE calendar_events
+             SET title = ?, start_iso = ?, end_iso = ?, description = ?, version = ?, updated_at = ?
+             WHERE id = ?`,
+          ).run(event.title, event.start, event.end, event.description ?? null, event.version, stamp, event.id);
+        }
+        db.prepare(
+          `INSERT INTO calendar_idempotency
+            (idempotency_key, operation, target_id, request_hash, approval_id, event_id, recorded_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        ).run(key, change.kind, target, requestHash, approvalId, event.id, stamp);
+        return event;
       });
-      db.prepare(
-        `UPDATE calendar_events
-         SET title = ?, start_iso = ?, end_iso = ?, description = ?, version = ?, updated_at = ?
-         WHERE id = ?`,
-      ).run(
-        updated.title,
-        updated.start,
-        updated.end,
-        updated.description ?? null,
-        updated.version,
-        updated.updatedAt,
-        updated.id,
-      );
-      db.prepare(
-        `INSERT INTO calendar_idempotency
-          (idempotency_key, operation, target_id, request_hash, approval_id, event_id, recorded_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      ).run(input.idempotencyKey, 'update', input.id, requestHash, approval.approvalId, updated.id, stamp);
-      return updated;
     });
   }
 
   function asAgentPort(): AgentCalendarPort {
     return {
-      listEvents: window => listEvents(window),
-      createEvent: input => createAgentEvent(input),
-      updateUnlockedEvent: input => updateUnlockedAgentEvent(input),
-    };
-  }
-
-  function asPlanningPort(): PlanningCalendar {
-    return {
-      studyCalendarId: LOCAL_AGENT_CALENDAR_ID,
-      async listPrimaryBusy(window) {
-        return listEvents(window)
-          .filter(event => event.source === 'user')
-          .map(({start, end}) => ({start, end}));
+      listEvents,
+      getEvent,
+      applyBatch,
+      readBatch: input => runTx(() => readReceipt(receiptFor(input)), 'BEGIN'),
+      createEvent({approval, idempotencyKey, ...fields}) {
+        return applyBatch({approval, idempotencyKey, changes: [{...fields, kind: 'create'}]})[0];
       },
-      async listStudyEvents(window) {
-        return listEvents(window)
-          .filter(event => event.source === 'agent')
-          .map(toLegacyCalendarEvent);
-      },
-      async createStudyEvent(input) {
-        const created = createAgentEvent(input);
-        return {id: created.id};
+      updateUnlockedEvent({approval, idempotencyKey, ...fields}) {
+        const current = getEvent(fields.id);
+        if (!current) throw new CalendarDomainError('not_found', '日程不存在');
+        return applyBatch({approval, idempotencyKey, changes: [{
+          ...fields, kind: 'update', title: fields.title ?? current.title, start: fields.start ?? current.start,
+          end: fields.end ?? current.end,
+        }]})[0];
       },
     };
   }
@@ -486,7 +432,6 @@ export function openLocalCalendar(dbPath: string, options: LocalCalendarOptions 
     softDeleteEvent,
     restoreEvent,
     asAgentPort,
-    asPlanningPort,
     close: () => db.close(),
   };
 }
