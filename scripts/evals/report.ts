@@ -3,9 +3,8 @@ import {createHash} from 'node:crypto';
 import {readFileSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {instructions} from '../../src/control-plane/native-agent.ts';
-import {clock, type Scenario, type Trial} from './contracts.ts';
+import {clock, type RunConfig, type Scenario, type Trial} from './contracts.ts';
 import {summarize} from './metrics.ts';
-import type {RunConfig} from './runner.ts';
 
 const hash = (text: string) => createHash('sha256').update(text.replaceAll('\r\n', '\n')).digest('hex').slice(0, 16);
 const source = (...files: string[]) => hash(files.map(f => readFileSync(new URL(f, import.meta.url), 'utf8')).join('\n'));

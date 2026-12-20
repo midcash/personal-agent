@@ -7,15 +7,14 @@ import {createTelemetry, recordEvaluation} from '../../src/adapters/telemetry.ts
 import type {SessionState} from '../../src/core/console-contracts.ts';
 import {createConsole} from '../../src/runtime/console/routes.ts';
 import {assess} from './assessment.ts';
-import {clock, type Scenario, type Trial} from './contracts.ts';
+import {clock, type RunConfig, type Scenario, type Trial} from './contracts.ts';
 import {collectUsage, draftSummary, toolEvidence, transcript} from './evidence.ts';
 import {check} from './grades.ts';
 import {scriptedModel} from './mock.ts';
 import {audit, openReader} from './readback.ts';
-import type {requestBudget, RunConfig} from './runner.ts';
 
 export async function runTrial(scenario: Scenario, index: number, config: RunConfig,
-  budget: ReturnType<typeof requestBudget>): Promise<Trial> {
+  budget: {take(): boolean; stop(): void}): Promise<Trial> {
   const start = performance.now();
   const {id, setup} = scenario;
   const trial: Trial = {

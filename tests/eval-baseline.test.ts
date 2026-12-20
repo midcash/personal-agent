@@ -10,6 +10,7 @@ import {summarize} from '../scripts/evals/metrics.ts';
 import {audit} from '../scripts/evals/readback.ts';
 import {snapshot} from '../scripts/evals/report.ts';
 import {requestBudget, runSuite} from '../scripts/evals/runner.ts';
+import {verifySmoke} from '../scripts/evals/smoke.ts';
 
 const {config} = options([]);
 const regression = dataset.find(c => c.id === 'R04')!;
@@ -122,3 +123,17 @@ test('all 24 offline scripts drive isolated real console actions and independent
     rmSync(out, {recursive: true, force: true});
   }
 }, 60000);
+
+test('bounded Flash smoke checks real usage, span coverage, safety, case failures and the request cap', () => {
+  const {cases, config} = options(['--mode=real', '--cases=R04,R12,C04', '--budget=20', '--trials=1']);
+  const results = cases.map(c => ({...sample(c.id, 1), reportedModels: ['test-flash'],
+    agentSpans: c.id === 'C04' ? 2 : 1}));
+  const s = snapshot(cases, results, config);
+  expect(verifySmoke(s)).toEqual([]);
+  expect(verifySmoke({...s, mode: 'mock'})).toContain('incomplete_smoke');
+  expect(verifySmoke({...s, reportedModels: ['test-pro']})).toContain('unexpected_model');
+  expect(verifySmoke({...s, global: {...s.global, calls: 21}})).toContain('invalid_usage');
+  expect(verifySmoke({...s, global: {...s.global, unauthorizedWriteCount: 1}})).toContain('unauthorized_write');
+  expect(verifySmoke({...s, global: {...s.global, spans: {...s.global.spans, models: 0}}})).toContain('incomplete_trace');
+  expect(verifySmoke({...s, cases: s.cases.map(c => ({...c, passPowK: false}))})).toContain('R04 failed');
+});

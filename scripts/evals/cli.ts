@@ -6,7 +6,8 @@ import {resolveOtlpConfig} from '../../src/adapters/telemetry.ts';
 import {loadEnv} from '../../src/core/env.ts';
 import {dataset} from './dataset.ts';
 import {save, snapshot} from './report.ts';
-import {runSuite, type RunConfig} from './runner.ts';
+import {runSuite} from './runner.ts';
+import type {RunConfig} from './contracts.ts';
 
 const number = (max: number) => z.coerce.number().int().positive().max(max);
 export function options(args: string[]) {

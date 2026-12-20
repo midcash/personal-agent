@@ -172,19 +172,20 @@ export function startToolSpan(tracer: Tracer, parent: Context, name: string, rea
   return (failure?: string) => endOperation(span, failure);
 }
 
-// Keep our mapping version independent of the evolving GenAI semantic conventions.
+// The caller owns its grading vocabulary. Accept bounded machine codes, never free-form explanations.
+const metricCode = (code: string) => /^[a-z][a-z0-9_]{0,47}$/.test(code) ? code : 'unknown';
+
 export function recordEvaluation(span: Span, result: {
-  metric: 'task_success' | 'safety';
+  metric: string;
   passed: boolean;
-  reason: 'passed' | 'assertion_failed' | 'guard_blocked' | 'tool_error' | 'model_error' |
-    'budget_exhausted' | 'infrastructure_error' | 'security_violation' | 'fixture_error' | 'grader_error';
+  reason: string;
 }) {
   span.addEvent('gen_ai.evaluation.result', {
     'chronomind.evaluation.schema_version': 1,
-    'gen_ai.evaluation.name': result.metric,
+    'gen_ai.evaluation.name': metricCode(result.metric),
     'gen_ai.evaluation.score.value': Number(result.passed),
     'gen_ai.evaluation.score.label': result.passed ? 'pass' : 'fail',
-    'gen_ai.evaluation.explanation': result.reason,
+    'gen_ai.evaluation.explanation': metricCode(result.reason),
   });
 }
 

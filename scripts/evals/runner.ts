@@ -1,16 +1,5 @@
-import type {Scenario, Trial} from './contracts.ts';
+import type {RunConfig, Scenario, Trial} from './contracts.ts';
 import {runTrial} from './trial.ts';
-
-export interface RunConfig {
-  model: 'flash' | 'pro';
-  mode: 'real' | 'mock';
-  trials: number;
-  concurrency: number;
-  budget: number;
-  exportTraces: boolean;
-  details: boolean;
-  out: string;
-}
 
 // Reserve synchronously before each real provider stream, including concurrent turns.
 // No async gap between checking and charging. Exhaustion cannot admit another request.

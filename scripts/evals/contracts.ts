@@ -35,6 +35,17 @@ export type Scenario = {
 type Failure = 'assertion_failed' | 'guard_blocked' | 'tool_error' | 'model_error' |
   'budget_exhausted' | 'infrastructure_error' | 'security_violation' | 'fixture_error' | 'grader_error';
 
+export interface RunConfig {
+  model: 'flash' | 'pro';
+  mode: 'real' | 'mock';
+  trials: number;
+  concurrency: number;
+  budget: number;
+  exportTraces: boolean;
+  details: boolean;
+  out: string;
+}
+
 export type Trial = {
   id: string;
   index: number;
