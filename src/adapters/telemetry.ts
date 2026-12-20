@@ -80,6 +80,8 @@ export interface TelemetryRuntime {
 export interface InitTelemetryOptions {
   readonly mode?: 'auto' | 'memory' | 'noop';
   readonly env?: Record<string, string | undefined>;
+  /** Mirror exported spans only for short-lived callers that consume the buffer. */
+  readonly capture?: boolean;
 }
 
 export function createTelemetry(options: InitTelemetryOptions = {}): TelemetryRuntime {
@@ -110,16 +112,20 @@ export function createTelemetry(options: InitTelemetryOptions = {}): TelemetryRu
       url: otlp.endpoint,
       headers: otlp.headers,
     });
+    const mirror = options.capture ? new InMemorySpanExporter() : undefined;
     const provider = new TracerProvider({
       resource,
-      spanProcessors: [new BatchSpanProcessor({exporter})],
+      spanProcessors: [
+        new BatchSpanProcessor({exporter}),
+        ...(mirror ? [new SimpleSpanProcessor({exporter: mirror})] : []),
+      ],
     });
     return {
       tracer: provider.getTracer(SERVICE_NAME),
       mode: 'otlp',
       backend: otlp.backend,
-      getFinishedSpans: () => [],
-      resetMemorySpans: () => {},
+      getFinishedSpans: () => mirror?.getFinishedSpans() ?? [],
+      resetMemorySpans: () => mirror?.reset(),
       shutdown: async () => {
         await provider.shutdown();
       },
@@ -142,6 +148,44 @@ function endOperation(span: Span, failure?: string): void {
   if (failure) span.setAttribute('error.type', failure);
   span.setStatus({code: failure ? SpanStatusCode.ERROR : SpanStatusCode.OK});
   span.end();
+}
+
+export function startAgentSpan(tracer: Tracer, conversationId: string, parent?: Context) {
+  return tracer.startSpan('invoke_agent chronomind', {
+    attributes: {
+      'gen_ai.operation.name': 'invoke_agent',
+      'gen_ai.agent.name': 'chronomind',
+      'gen_ai.conversation.id': conversationId,
+    },
+  }, parent);
+}
+
+// The caller supplies registered tool names and bounded codes only, never arguments or error messages.
+export function startToolSpan(tracer: Tracer, parent: Context, name: string, readsNotes: boolean) {
+  const span = tracer.startSpan('execute_tool ' + name, {
+    attributes: {
+      'gen_ai.operation.name': 'execute_tool',
+      'gen_ai.tool.name': name,
+      'chronomind.reads_notes': readsNotes,
+    },
+  }, parent);
+  return (failure?: string) => endOperation(span, failure);
+}
+
+// Keep our mapping version independent of the evolving GenAI semantic conventions.
+export function recordEvaluation(span: Span, result: {
+  metric: 'task_success' | 'safety';
+  passed: boolean;
+  reason: 'passed' | 'assertion_failed' | 'guard_blocked' | 'tool_error' | 'model_error' |
+    'budget_exhausted' | 'infrastructure_error' | 'security_violation' | 'fixture_error' | 'grader_error';
+}) {
+  span.addEvent('gen_ai.evaluation.result', {
+    'chronomind.evaluation.schema_version': 1,
+    'gen_ai.evaluation.name': result.metric,
+    'gen_ai.evaluation.score.value': Number(result.passed),
+    'gen_ai.evaluation.score.label': result.passed ? 'pass' : 'fail',
+    'gen_ai.evaluation.explanation': result.reason,
+  });
 }
 
 export function traceModelStream(

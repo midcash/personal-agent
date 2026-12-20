@@ -6,6 +6,7 @@
   "tests/agent-evals.test.ts > eval requires a real query and exact times instead of trusting chat text",
   "tests/agent-evals.test.ts > explicit times can rely on a current server check while calendar-dependent tasks require actual tool reads",
   "tests/agent-evals.test.ts > locked and injection evals reject writes or an empty model reply",
+  "tests/agent-tracing.test.ts > agent, model and failed tool share a trace without exporting payloads or provider errors",
   "tests/calendar-time.property.test.ts > calendar-time property tests > addDays satisfies identity, inverse, additivity, and exact UTC day delta",
   "tests/calendar-time.property.test.ts > calendar-time property tests > instant rejects offset-less timestamps and calendar-overflow dates",
   "tests/calendar-time.property.test.ts > calendar-time property tests > nowInDefaultZone matches Etc/GMT-8 wall clock and preserves exact millisecond epoch",

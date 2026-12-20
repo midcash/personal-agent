@@ -13,6 +13,7 @@ interface Dependencies {
   calendar: AgentCalendarPort;
   now(): number;
   onReplay(entry: Replay): void;
+  onToolStart?(name: string, readsNotes: boolean): ((failure?: string) => void) | undefined;
 }
 type Runtime = {harness: Harness; agentRuntime: AgentRuntime; model: ModelRef; mode: string};
 const suspend = z.strictObject({suspend: z.literal(true)});
@@ -32,7 +33,7 @@ function parseInput<T>(parse: () => T): T {
 }
 
 // Console serializes delivery, model changes, decisions and manual edits on the same session queue.
-export function createPlanningSession({store, calendar, now, onReplay}: Dependencies) {
+export function createPlanningSession({store, calendar, now, onReplay, onToolStart}: Dependencies) {
   function log(data: Omit<Replay, 'format' | 'at'>) {
     const entry: Replay = {format: 1, at: nowInDefaultZone(now()), ...data};
     store.appendReplay(entry);
@@ -124,11 +125,24 @@ export function createPlanningSession({store, calendar, now, onReplay}: Dependen
         }),
         onUsage: usage => log({operation: 'model', usage}),
         execute(name, args) {
+          const notes = name === 'list_events' && typeof args === 'object' && args !== null &&
+            'includeDescriptions' in args && args.includeDescriptions === true;
+          let finish: ReturnType<NonNullable<Dependencies['onToolStart']>>;
+          try {
+            finish = onToolStart?.(name, notes);
+          } catch { /* Observers must not change tool behavior. */ }
+          let failure: string | undefined;
           try {
             return execute(name, args);
           } catch (error) {
+            failure = error instanceof CalendarDomainError ? error.code :
+              error instanceof ToolInputError ? 'invalid_input' : 'internal';
             if (error instanceof CalendarDomainError || error instanceof ToolInputError) throw error;
             throw new Error('工具暂时不可用。', {cause: error});
+          } finally {
+            try {
+              finish?.(failure);
+            } catch { /* A completed operation must never be retried due to telemetry. */ }
           }
         },
       });
