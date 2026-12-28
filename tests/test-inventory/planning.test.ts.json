@@ -1,0 +1,5 @@
+[
+  "calendar range rejects invalid dates, impossible offsets and calendar selection",
+  "deadline cannot drift by offset or be invented for an event without one",
+  "relative dates resolve once per supplied turn on both sides of UTC+8 midnight"
+]

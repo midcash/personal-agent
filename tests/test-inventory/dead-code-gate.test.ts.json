@@ -1,0 +1,8 @@
+[
+  "dead-code gate (knip) > both runs block an orphan source file and an unused production dependency",
+  "dead-code gate (knip) > passes a clean project whose entries come from package.json scripts and knip.json",
+  "dead-code gate (knip) > recognizes the external ego-browser CLI but still flags unlisted executables",
+  "dead-code gate (knip) > the default run blocks an unused export in a live module",
+  "dead-code gate (knip) > the production run blocks a source file that only a test imports",
+  "dead-code gate (knip) > without the declared entries the production run reports live servers and the web app as unused"
+]

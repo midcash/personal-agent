@@ -1,0 +1,7 @@
+[
+  "a proposal cannot carry authority, a deadline before an event end or a forged update",
+  "deadline limits every new task in a mixed batch and every move in a move-only batch",
+  "declared task totals and equal durations bind new tasks without counting moves or filling gaps",
+  "get_time anchors weekdays and relative days to the UTC+8 turn, including year boundaries",
+  "list_events accepts only bounded nonempty ranges"
+]

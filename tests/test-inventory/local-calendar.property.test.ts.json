@@ -1,0 +1,8 @@
+[
+  "core calendar deterministic property tests > CalendarChangesSchema rejects untrusted fields and final-state overlap is independent of order",
+  "core calendar deterministic property tests > canAgentMutateEvent allows mutation if and only if event is active and unlocked",
+  "core calendar deterministic property tests > findOverlappingEvents excludes deleted events and self, and matches pairwise overlap",
+  "core calendar deterministic property tests > intervalsOverlap is symmetric, reflexive, and false for touching half-open boundaries",
+  "core calendar deterministic property tests > moving an event frees its old slot in either batch order but cannot overlap another event",
+  "core calendar deterministic property tests > validateSameDayInterval accepts valid same-day UTC+8 intervals and rejects inverted or cross-day inputs"
+]

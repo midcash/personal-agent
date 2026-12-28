@@ -1,0 +1,4 @@
+[
+  "architecture dependency rules (dependency-cruiser) > block upward layer imports, server-to-web imports, and unauthorized web imports",
+  "architecture dependency rules (dependency-cruiser) > pass when layers flow strictly downward and web imports only console contracts"
+]

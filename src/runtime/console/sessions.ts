@@ -2,19 +2,14 @@ import {randomUUID} from 'node:crypto';
 import {mkdirSync} from 'node:fs';
 import {rm} from 'node:fs/promises';
 import {join} from 'node:path';
-import {trace, ROOT_CONTEXT, SpanStatusCode, type Context, type Span} from '@opentelemetry/api';
+import type {Context} from '@opentelemetry/api';
 import type {ModelOptions} from '../../adapters/models.ts';
-import {startAgentSpan, startToolSpan, type TelemetryRuntime} from '../../adapters/telemetry.ts';
+import type {TelemetryRuntime} from '../../adapters/telemetry.ts';
 import type {z} from 'zod';
 import {consoleCalendar} from '../../adapters/console-calendar.ts';
 import type {ConsoleStore} from '../../adapters/console-store.ts';
 import {planningFixture} from '../../adapters/console-model.ts';
-import {
-  LOCAL_AGENT_CALENDAR_ID,
-  LOCAL_USER_CALENDAR_ID,
-  type CreateUserEventInput,
-  type UpdateUserEventInput,
-} from '../../adapters/local-calendar.ts';
+import type {CreateUserEventInput, UpdateUserEventInput} from '../../adapters/local-calendar.ts';
 import {openControlPlaneStore} from '../../adapters/sqlite-store.ts';
 import {instant, nowInDefaultZone} from '../../core/calendar-time.ts';
 import type {
@@ -26,11 +21,12 @@ import type {
   SessionState,
   Summary,
 } from '../../core/console-contracts.ts';
-import type {Replay} from '../../core/planning.ts';
 import {DEFAULT_HARD_PREFERENCES, HardPreferencesSchema, SoftStyleMemorySchema} from '../../core/schemas.ts';
 import {createPlanningSession} from '../../control-plane/planning-session.ts';
 import {startChronoMindHost, type ChronoMindHost} from '../host.ts';
 import {initialTime, type Scenario} from './scenarios.ts';
+import {createSessionObservability} from './session-observability.ts';
+import {buildExchange, projectAgenda, projectSessionState, projectSummary} from './session-view.ts';
 
 export type Settings = {
   env: Record<string, string | undefined>;
@@ -90,38 +86,22 @@ export async function openSession(options: OpenSessionOptions) {
   const simulator = consoleCalendar(join(sessionDir, 'calendar.sqlite'), currentNowMs);
   const store = openControlPlaneStore(join(sessionDir, 'control-plane.sqlite'), {now: currentNowMs});
 
-  let current: {runId: string; entries: Replay[]; span: Span} | undefined;
   let activeHost: ChronoMindHost | undefined;
   let modelError: string | undefined;
-  let replayCount = store.readReplay().length;
-
-  function onReplay(entry: Replay) {
-    current?.entries.push(entry);
-    replayCount++;
-    current?.span.addEvent('planning.' + entry.operation, {
-      version: entry.version,
-      item: entry.item,
-      outcome: entry.outcome,
-      elapsed_ms: entry.elapsedMs,
-    });
-    settings.log({
-      sessionId: id,
-      runId: current?.runId,
-      operation: entry.operation,
-      version: entry.version,
-      item: entry.item,
-      outcome: entry.outcome,
-      elapsedMs: entry.elapsedMs,
-      usage: entry.usage,
-    });
-  }
-
+  const observability = createSessionObservability({
+    sessionId: id,
+    initialReplayCount: store.readReplay().length,
+    log: record => settings.log(record),
+    parentContext: settings.parentContext,
+    sharedTelemetry: settings.telemetry,
+  });
   const session = createPlanningSession({
-    store, calendar: simulator.port, now: currentNowMs, onReplay,
+    store,
+    calendar: simulator.port,
+    now: currentNowMs,
+    onReplay: observability.onReplay,
     onToolStart(name, readsNotes) {
-      if (current && activeHost) {
-        return startToolSpan(activeHost.telemetry.tracer, trace.setSpan(ROOT_CONTEXT, current.span), name, readsNotes);
-      }
+      return observability.onToolStart(activeHost?.telemetry.tracer, name, readsNotes);
     },
   });
 
@@ -141,7 +121,7 @@ export async function openSession(options: OpenSessionOptions) {
           beforeModelCall: targetModel === 'mock' ? undefined : settings.beforeModelCall,
           onRequestOutcome: settings.onRequestOutcome,
           boundedPlanning: true,
-          parentContext: () => (current ? trace.setSpan(ROOT_CONTEXT, current.span) : undefined),
+          parentContext: observability.currentParentContext,
         },
       },
     );
@@ -216,80 +196,34 @@ export async function openSession(options: OpenSessionOptions) {
   }
 
   function summary(): Summary {
-    const plan = store.latestPlan();
-    return {
-      id,
-      model,
-      updated,
-      title: plan?.summary ?? messages[0]?.user.slice(0, 32) ?? (mode === 'personal' ? '我的日程' : '新会话'),
-      status: plan?.status,
-    };
+    return projectSummary({
+      id, model, updated, mode,
+      firstUserMessage: messages[0]?.user,
+      latestPlan: store.latestPlan(),
+    });
   }
 
   function agenda(): Agenda {
-    const events = calendar.listEvents();
-    const deleted = calendar.listDeletedEvents();
-    const primary = events
-      .filter(e => e.source === 'user')
-      .map(({id: evId, title, start, end, timeZone, description}) => ({
-        id: evId,
-        calendarId: LOCAL_USER_CALENDAR_ID,
-        title,
-        start,
-        end,
-        timeZone,
-        description,
-      }));
-    const study = events
-      .filter(e => e.source === 'agent')
-      .map(({id: evId, title, start, end, timeZone}) => ({
-        id: evId,
-        calendarId: LOCAL_AGENT_CALENDAR_ID,
-        title,
-        start,
-        end,
-        timeZone,
-      }));
-    return {events, deleted, primary, study};
+    return projectAgenda(calendar.listEvents(), calendar.listDeletedEvents());
   }
 
   function snapshot(overlaps?: string[]): SessionState {
     const events = agenda();
-    const plans = store.listPlans().map(plan => {
-      const {id, version, summary, deadline, status, changes} = plan;
-      const moved = new Set(changes.flatMap(c => (c.kind === 'update' ? [c.id] : [])));
-      return {
-        id,
-        version,
-        summary,
-        deadline,
-        status,
-        changes: changes.map((c, i) => ({
-          ...c,
-          before: plan.before[i] ?? undefined,
-          eventId: plan.eventIds?.[i],
-          conflict:
-            status === 'offered' &&
-            events.events.some(
-              e => !moved.has(e.id) && instant(e.start) < instant(c.end) && instant(e.end) > instant(c.start),
-            ),
-        })),
-      };
-    });
-    const base: SessionState = {
-      ...summary(),
+    const plans = store.listPlans();
+    return projectSessionState({
+      summary: summary(),
+      agenda: events,
       mode,
       now: now(),
       scenario,
       fault: simulator.fault,
-      messages: [...messages],
+      messages,
       plans,
-      calendar: events,
       preferences: store.getHardPreferences(),
       soft: store.getSoftStyleMemory().notes,
-    };
-    if (modelError) base.modelError = modelError;
-    return overlaps ? {...base, overlaps} : base;
+      modelError,
+      overlaps,
+    });
   }
 
   function touch() {
@@ -304,17 +238,8 @@ export async function openSession(options: OpenSessionOptions) {
     const host = activeHost;
     const kind = typeof input === 'string' ? 'text' : 'decision';
     const runId = randomUUID();
-    const entries: Replay[] = [];
-    const tracer = host?.telemetry.tracer ?? trace.getTracer('console');
-    const span = kind === 'text'
-      ? startAgentSpan(tracer, id, settings.parentContext)
-      : tracer.startSpan('console.decision', {}, settings.parentContext);
-    span.setAttributes({'session.id': id, 'chronomind.run_id': runId, 'chronomind.model_mode': model});
-    const traceId = span.spanContext().traceId;
-    const offset = replayCount;
-    current = {runId, entries, span};
-    const start = performance.now();
-    settings.log({sessionId: id, runId, traceId, operation: kind, model});
+    const turn = observability.beginTurn({runId, kind, model, host});
+    const {entries, traceId, offset} = turn;
     try {
       const reply = await session.receive(
         input,
@@ -327,23 +252,7 @@ export async function openSession(options: OpenSessionOptions) {
         },
       );
       const plan = store.latestPlan();
-      const result: Exchange = {
-        runId,
-        user:
-          typeof input === 'string'
-            ? input
-            : {confirm: '确认', reject: '拒绝', verify: '复核', close: '人工结案'}[input.action] +
-              '安排 v' +
-              input.version,
-        text: reply?.text ?? '',
-        proposal: reply?.proposal,
-        tools: entries.flatMap(e => (e.operation === 'tool' && e.outcome ? [e.outcome] : [])),
-        elapsedMs: Math.round(performance.now() - start),
-        writes: entries.filter(r => r.operation === 'write').length,
-        verified: entries.filter(r => r.operation === 'readback' && r.outcome === 'verified').length,
-        model: entries.find(r => r.usage)?.usage?.model,
-        outcome: reply ? (entries.at(-1)?.operation ?? 'reply') : 'duplicate',
-      };
+      const result = buildExchange({runId, input, reply, entries, elapsedMs: turn.elapsedMs()});
       const record = {summary: result, traceId, offset, count: entries.length};
       if (reply) {
         messages.push(result);
@@ -354,39 +263,15 @@ export async function openSession(options: OpenSessionOptions) {
         }
       }
       runs.set(runId, record);
-      span.setAttributes({
-        'chronomind.proposal_id': plan?.id,
-        'chronomind.version': plan?.version,
-        'chronomind.writes': result.writes,
-        'chronomind.verified': result.verified,
-        'chronomind.outcome': result.outcome,
-        'chronomind.state': plan?.status,
-      });
-      const failed = result.outcome === 'error' || plan?.status === 'failed' || plan?.status === 'unresolved';
-      if (failed) span.setAttribute('error.type', 'turn_failed');
-      span.setStatus({code: failed ? SpanStatusCode.ERROR : SpanStatusCode.OK});
+      turn.markResult(result, plan);
       touch();
-      settings.log({
-        sessionId: id,
-        runId,
-        traceId,
-        operation: 'complete',
-        status: plan?.status,
-        version: plan?.version,
-        proposalId: plan?.id,
-        writes: result.writes,
-        verified: result.verified,
-        elapsedMs: result.elapsedMs,
-        outcome: result.outcome,
-      });
+      turn.logComplete(result, plan);
       return result;
     } catch (error) {
-      span.setAttribute('error.type', 'delivery_failed').setStatus({code: SpanStatusCode.ERROR});
+      turn.markError();
       throw error;
     } finally {
-      span.end();
-      if (host?.telemetry !== settings.telemetry) host?.telemetry.resetMemorySpans();
-      current = undefined;
+      turn.end();
     }
   }
 

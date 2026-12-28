@@ -1,0 +1,9 @@
+[
+  "Console calendar CRUD: create, edit, lock toggle, version guard, soft delete, and restore with overlap notice",
+  "Dev mode isolates a corrupted persisted session so other sessions still restore cleanly",
+  "Dev mode isolates personal data, persists multiple sessions across restarts, and resets only the targeted session",
+  "Personal mode keeps calendar accessible when API key disappears and allows switching between mock and real model",
+  "Personal mode recovers full session, messages, plans, preferences, and SQLite calendar across true restarts",
+  "pending proposal remains confirmable after a restart with missing model credentials",
+  "saving notes for a fresh personal profile cannot introduce mandatory developer limits"
+]

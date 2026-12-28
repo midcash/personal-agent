@@ -1,0 +1,15 @@
+[
+  "C01 asks for a missing scheduling choice and rejects unrelated questions or statements",
+  "a full evidence disk stops new work and waits for other in-flight trials",
+  "a rejected worker preserves reservations, earlier successes and unrelated later jobs",
+  "a transcript collision preserves the grade and previous file, and invalidates the aggregate",
+  "failed aggregate storage reports recoverable summary JSON without clobbering existing files",
+  "final read and close faults preserve a prior grading error and still release the sandbox",
+  "invalid fixture data and database startup failures have distinct safe diagnostics",
+  "metadata failure prevents execution and writes no snapshot",
+  "mock snapshot comparison refuses to compare changed mock responses",
+  "only mock comparisons depend on mock responses, all graders depend on tool evidence",
+  "source drift is reported without substituting a later hash or losing the result",
+  "the recorded source version survives a change during execution",
+  "transcript scrubs credentials without truncating risk-free and task-list"
+]

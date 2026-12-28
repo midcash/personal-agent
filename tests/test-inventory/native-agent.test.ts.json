@@ -1,0 +1,21 @@
+[
+  "E08 revisions recheck new intervals with or without a model lookup (lookup=false)",
+  "E08 revisions recheck new intervals with or without a model lookup (lookup=true)",
+  "a bounded Console host cannot start unowned model work between turns",
+  "a failed follow-up preserves the prior decision state (revision started=false)",
+  "a failed follow-up preserves the prior decision state (revision started=true)",
+  "a rejected global budget never invokes or counts the provider",
+  "a runaway native tool loop stops at eight model requests and leaves the session usable",
+  "bounded DeepSeek requests offer native tools without JSON mode and never retry provider rejection",
+  "list_events returns notes only when requested and omits empty notes",
+  "native agent returns tool rejection to the model and validates forbidden arguments before dispatch",
+  "native offer and suspend refresh calendar_state on the very next model request",
+  "native tools run through the provider and conversation context survives host restart",
+  "offline examples unwrap only one valid sync header",
+  "starting a calendar turn preserves unrelated durable alarm tasks",
+  "the host admits only one native turn, including during conversation initialization",
+  "timed-out generation drains successor tasks up to its safety bound (chain=17)",
+  "timed-out generation drains successor tasks up to its safety bound (chain=2)",
+  "tool feedback preserves correctable errors but hides internal store failures from the model",
+  "usage observer failures are contained and redacted without masking provider errors"
+]

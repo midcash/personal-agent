@@ -6,7 +6,8 @@ import ts from 'typescript';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 export const PROPERTY_MANIFEST = 'tests/property-coverage.json';
-export const TEST_INVENTORY = 'tests/test-inventory.json';
+export const TEST_INVENTORY_DIR = 'tests/test-inventory';
+const LEGACY_TEST_INVENTORY = 'tests/test-inventory.json';
 /** Every module here with runtime exports must classify each export in the manifest. */
 export const PROPERTY_SCOPE = ['src/core/'] as const;
 const UPDATE_HINT = 'If intended, run `npm run test:inventory` and explain the change in the PR.';
@@ -247,14 +248,17 @@ export function findPropertyCoverageProblems(root = ROOT): PropertyCoverage {
   return result;
 }
 
-export type TestOutcome = {id: string; status: string};
+export type TestOutcome = {file: string; name: string; id: string; status: string};
 type VitestReport = {testResults: {name: string; assertionResults: {ancestorTitles: string[]; title: string; status: string}[]}[]};
 
 /** Identify tests by repository file, suites and title. */
 export function testOutcomes(report: VitestReport, root = ROOT): TestOutcome[] {
   return report.testResults.flatMap(file => {
     const relative = posix(path.relative(root, file.name));
-    return file.assertionResults.map(test => ({id: [relative, ...test.ancestorTitles, test.title].join(' > '), status: test.status}));
+    return file.assertionResults.map(test => {
+      const name = [...test.ancestorTitles, test.title].join(' > ');
+      return {file: relative, name, id: `${relative} > ${name}`, status: test.status};
+    });
   });
 }
 
@@ -262,25 +266,99 @@ export function testOutcomes(report: VitestReport, root = ROOT): TestOutcome[] {
 export function findInventoryProblems(expected: readonly string[], outcomes: readonly TestOutcome[]): string[] {
   const problems: string[] = [];
   const listed = new Set(expected);
-  if (listed.size !== expected.length) problems.push(`${TEST_INVENTORY} contains duplicate entries`);
+  if (listed.size !== expected.length) problems.push(`${TEST_INVENTORY_DIR} contains duplicate entries`);
   const statuses = new Map<string, string[]>();
   for (const {id, status} of outcomes) statuses.set(id, [...statuses.get(id) ?? [], status]);
   for (const [id, list] of statuses) {
     if (list.length > 1) problems.push(`duplicate test name (${list.length}x), rename one: ${id}`);
-    const failed = list.find(status => status !== 'passed');
-    if (failed) problems.push(`test did not pass (${failed}): ${id}`);
-    else if (!listed.has(id)) problems.push(`test not in ${TEST_INVENTORY}: ${id}`);
+    const failed = list.findIndex(status => status !== 'passed');
+    if (failed !== -1) problems.push(`test did not pass (${list[failed]}): ${id}`);
+    else if (!listed.has(id)) problems.push(`test not in ${TEST_INVENTORY_DIR}: ${id}`);
   }
   for (const id of listed) if (!statuses.has(id)) problems.push(`test missing from the Vitest run: ${id}`);
   return problems;
 }
 
-export function readInventory(root = ROOT): string[] {
-  const file = path.join(root, TEST_INVENTORY);
-  if (!fs.existsSync(file)) return [];
-  const data: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
-  if (!Array.isArray(data) || data.some(id => typeof id !== 'string')) throw new Error(`${TEST_INVENTORY} must be a list of test names`);
-  return data;
+function validPart(part: string): boolean {
+  return !!part && !part.startsWith('.') && !part.includes('\0') && !/[\\:>]/.test(part);
+}
+
+function validTestFile(file: string): boolean {
+  return file.startsWith('tests/') && file.endsWith('.test.ts') &&
+    file.split('/').every(validPart);
+}
+
+const shardPath = (file: string) => `${TEST_INVENTORY_DIR}/${file.slice('tests/'.length)}.json`;
+
+/** Key by the original file so titles and suites never need to be parsed back out of an ID. */
+export function inventoryShards(outcomes: readonly TestOutcome[]): Map<string, string> {
+  const groups = new Map<string, string[]>();
+  for (const {file, name} of outcomes) {
+    const names = groups.get(file) ?? [];
+    names.push(name);
+    groups.set(file, names);
+  }
+  return new Map([...groups].map(([file, names]) => [file, JSON.stringify(names.sort(), null, 2) + '\n']));
+}
+
+function readShard(text: string): string[] {
+  const names: unknown = JSON.parse(text);
+  if (!Array.isArray(names) || !names.length || names.some(name => typeof name !== 'string' || !name.trim())) {
+    throw new Error('expected a non-empty array of non-blank test names');
+  }
+  if (new Set(names).size !== names.length) throw new Error('duplicate entries');
+  return names;
+}
+
+/** Unlike discovery of test sources, every entry in the inventory must be accounted for. */
+function scanInventory(root: string) {
+  const ids: string[] = [];
+  const problems: string[] = [];
+  const shards = new Map<string, string>();
+  const result = {ids, problems, shards};
+  const stat = (file: string) => fs.lstatSync(path.join(root, file), {throwIfNoEntry: false});
+  if (stat('tests')?.isSymbolicLink()) {
+    problems.push('tests must not be a symlink');
+    return result;
+  }
+  if (stat(LEGACY_TEST_INVENTORY)) problems.push(`remove legacy inventory ${LEGACY_TEST_INVENTORY}`);
+  const directory = stat(TEST_INVENTORY_DIR);
+  if (!directory) problems.push(`${TEST_INVENTORY_DIR} missing`);
+  else if (directory.isSymbolicLink()) problems.push(`${TEST_INVENTORY_DIR} must not be a symlink`);
+  else if (!directory.isDirectory()) problems.push(`${TEST_INVENTORY_DIR} must be a directory`);
+  else visit('');
+  ids.sort();
+  return result;
+
+  function visit(relative: string) {
+    for (const entry of fs.readdirSync(path.join(root, TEST_INVENTORY_DIR, relative), {withFileTypes: true})) {
+      const child = path.posix.join(relative, entry.name);
+      const file = `${TEST_INVENTORY_DIR}/${child}`;
+      if (entry.isSymbolicLink()) problems.push(`${file}: symlinks are not allowed`);
+      else if (!validPart(entry.name)) problems.push(`${file}: hidden or invalid path component`);
+      else if (entry.isDirectory()) visit(child);
+      else if (!entry.isFile() || !child.endsWith('.json')) problems.push(`${file}: expected a JSON shard`);
+      else {
+        const source = 'tests/' + child.slice(0, -'.json'.length);
+        if (!validTestFile(source)) {
+          problems.push(`${file}: invalid test source path ${source}`);
+          continue;
+        }
+        try {
+          const text = new TextDecoder('utf-8', {fatal: true}).decode(fs.readFileSync(path.join(root, file)));
+          for (const name of readShard(text)) ids.push(`${source} > ${name}`);
+          shards.set(source, text.replaceAll('\r\n', '\n'));
+        } catch (error) {
+          problems.push(`${file}: ${String(error)}`);
+        }
+      }
+    }
+  }
+}
+
+export function readInventory(root = ROOT): {ids: string[]; problems: string[]} {
+  const {ids, problems} = scanInventory(root);
+  return {ids, problems};
 }
 
 /** Run the whole Vitest suite once and return its status with the collected tests. */
@@ -307,34 +385,108 @@ export function checkPropertyCoverage(root = ROOT): number {
   return problems.length;
 }
 
-export function checkTestInventory(outcomes: readonly TestOutcome[] | undefined, root = ROOT): number {
-  const problems = outcomes ? findInventoryProblems(readInventory(root), outcomes) : ['Vitest wrote no JSON report'];
+function reportProblems(problems: string[]): number {
   for (const problem of problems) console.error('[test-inventory] FAIL:', problem);
-  if (problems.length) console.error('[test-inventory]', UPDATE_HINT);
-  else console.log(`[test-inventory] ${outcomes!.length} tests match ${TEST_INVENTORY}`);
   return problems.length;
 }
 
-/** Rewrite the inventory after a deliberate test addition, rename or removal. All tests must pass first. */
-function updateInventory(root = ROOT): number {
-  const {status, outcomes} = runVitest(root);
-  if (status !== 0 || !outcomes) return status || 1;
-  const failing = outcomes.filter(test => test.status !== 'passed');
-  const ids = outcomes.map(test => test.id);
-  const duplicates = ids.filter((id, i) => ids.indexOf(id) !== i);
-  for (const test of failing) console.error(`[test-inventory] FAIL: test did not pass (${test.status}): ${test.id}`);
-  for (const id of new Set(duplicates)) console.error('[test-inventory] FAIL: duplicate test name, rename one:', id);
-  if (failing.length || duplicates.length) return 1;
-  const before = new Set(readInventory(root));
-  const after = [...ids].sort();
-  for (const id of after) if (!before.has(id)) console.log('[test-inventory] + ' + id);
-  for (const id of before) if (!ids.includes(id)) console.log('[test-inventory] - ' + id);
-  fs.writeFileSync(path.join(root, TEST_INVENTORY), JSON.stringify(after, null, 2) + '\n');
-  console.log(`[test-inventory] wrote ${after.length} tests to ${TEST_INVENTORY}`);
+export function checkTestInventory(outcomes: readonly TestOutcome[] | undefined, root = ROOT): number {
+  const {ids, problems} = readInventory(root);
+  if (problems.length) return reportProblems(problems);
+  if (!outcomes) return reportProblems(['Vitest wrote no JSON report']);
+  const count = reportProblems(findInventoryProblems(ids, outcomes));
+  if (count) console.error('[test-inventory]', UPDATE_HINT);
+  else console.log(`[test-inventory] ${outcomes.length} tests match ${TEST_INVENTORY_DIR}`);
+  return count;
+}
+
+/** A missing component proves deletion. A symlink or an inaccessible path does not. */
+function sourceMissing(root: string, file: string): boolean {
+  let current = root;
+  for (const part of file.split('/')) {
+    current = path.join(current, part);
+    const entry = fs.lstatSync(current, {throwIfNoEntry: false});
+    if (!entry) return true;
+    if (entry.isSymbolicLink()) return false;
+  }
+  return false;
+}
+
+/** Check each path from the top down, including parents that are only planned so far. */
+function targetProblem(root: string, files: Iterable<string>, shards: Map<string, string>): string | undefined {
+  const planned = new Map<string, {path: string; directory: boolean}>();
+  for (const file of files) {
+    const target = shardPath(file);
+    let current = '';
+    for (const part of target.split('/')) {
+      const parent = current;
+      current = path.posix.join(parent, part);
+      const directory = current !== target;
+      const key = process.platform === 'win32' ? current.toLowerCase() : current;
+      const previous = planned.get(key);
+      if (previous && (previous.directory !== directory || previous.path !== current)) {
+        return `${target}: conflicting shard paths at ${previous.path}`;
+      }
+      if (previous) continue;
+      const entry = fs.lstatSync(path.join(root, current), {throwIfNoEntry: false});
+      if (entry?.isSymbolicLink()) return `${current}: symlinks are not allowed`;
+      if (entry && (directory ? !entry.isDirectory() : !entry.isFile() || !shards.has(file))) {
+        return `${current}: shard path already occupied`;
+      }
+      if (entry && directory && !fs.readdirSync(path.join(root, parent)).includes(part)) {
+        return `${current}: directory casing differs from disk`;
+      }
+      planned.set(key, {path: current, directory});
+    }
+  }
+}
+
+export function updateInventory(result: ReturnType<typeof runVitest>, root = ROOT): 0 | 1 {
+  return applyInventory(result, root) ? 1 : 0;
+}
+
+/** Validate the entire run and all prospective removals before the first mutation. */
+function applyInventory({status, outcomes}: ReturnType<typeof runVitest>, root: string): number {
+  if (status !== 0) return reportProblems([`Vitest exited with status ${status}`]);
+  if (!outcomes) return reportProblems(['Vitest wrote no JSON report']);
+  if (!outcomes.length) return reportProblems(['Vitest collected no tests']);
+  const after = new Set(outcomes.map(test => test.id));
+  const invalid = findInventoryProblems([...after], outcomes);
+  for (const {file, name} of outcomes) {
+    if (!validTestFile(file) || !name.trim()) invalid.push(`invalid test file or name: ${file} > ${name}`);
+  }
+  if (invalid.length) return reportProblems(invalid);
+
+  const {ids, problems, shards} = scanInventory(root);
+  if (problems.length) return reportProblems(problems);
+  const targets = inventoryShards(outcomes);
+  const conflict = targetProblem(root, targets.keys(), shards);
+  if (conflict) return reportProblems([conflict]);
+  const removals: string[] = [];
+  for (const file of shards.keys()) {
+    if (targets.has(file)) continue;
+    if (sourceMissing(root, file)) removals.push(file);
+    else problems.push(`no tests collected for existing source ${file}; refusing to delete ${shardPath(file)}`);
+  }
+  if (problems.length) return reportProblems(problems);
+
+  const before = new Set(ids);
+  for (const id of [...after].sort()) if (!before.has(id)) console.log('[test-inventory] + ' + id);
+  for (const id of before) if (!after.has(id)) console.log('[test-inventory] - ' + id);
+  let written = 0;
+  for (const [file, content] of targets) {
+    if (shards.get(file) === content) continue;
+    const target = path.join(root, shardPath(file));
+    fs.mkdirSync(path.dirname(target), {recursive: true});
+    fs.writeFileSync(target, content);
+    written++;
+  }
+  for (const file of removals) fs.unlinkSync(path.join(root, shardPath(file)));
+  console.log(`[test-inventory] ${after.size} tests, wrote ${written} shards, deleted ${removals.length} shards`);
   return 0;
 }
 
 if (import.meta.main) {
-  if (process.argv.includes('--update')) process.exitCode = updateInventory();
+  if (process.argv.includes('--update')) process.exitCode = updateInventory(runVitest());
   else process.exitCode = checkPropertyCoverage() ? 1 : 0;
 }

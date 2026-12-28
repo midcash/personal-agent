@@ -1,0 +1,12 @@
+[
+  "CAL-03: manual calendar event invalidates v1, no writes until v2 is confirmed",
+  "Console GOAL-01 CAL-01 REC-01: confirmation, readback, isolation and duplicate delivery",
+  "Console rejects cross-mode reuse, concurrent confirmation is serialized, diagnostics do not echo raw inputs",
+  "Console rejects foreign origins, unconfigured models, invalid input and non-dev diagnostics",
+  "Mock Friday deadlines follow the simulated calendar, including a year boundary",
+  "Preferences and clock affect pending proposals at approval, no writes to expired proposals",
+  "REC-02: one-shot fault lost affects the agent, never the underlying diagnostics",
+  "REC-02: one-shot fault lost-read affects the agent, never the underlying diagnostics",
+  "REC-02: one-shot fault reject affects the agent, never the underlying diagnostics",
+  "Scenario fixtures go through planning and diagnostics read real state and isolated events"
+]

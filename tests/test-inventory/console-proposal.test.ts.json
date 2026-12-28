@@ -1,0 +1,13 @@
+[
+  "Console calendar proposals > keeps omitted descriptions, marks an explicit removal and flags conflicts",
+  "Console calendar proposals > labels the deadline as applying to new events only in a mixed proposal",
+  "Console calendar proposals > limits re-planning to the newest invalid proposal, never grants stale approvals",
+  "Console calendar proposals > offers verification and manual closure for unknown outcomes without implying a retry",
+  "Console calendar proposals > renders only the tool calls recorded for this exchange",
+  "Console calendar proposals > retains approval in calendar-only mode, disabling only actions that require the model",
+  "Console calendar proposals > shows a complete before/after diff for a mixed batch and a single explicit confirmation",
+  "Console profile settings > preserves explicit time limits as read-only when editing soft preferences",
+  "Console profile settings > starts with empty soft preferences and no imposed schedule",
+  "Console proposal calendar overlays > previews all changes without displacing the live event or making previews editable",
+  "Console proposal calendar overlays > shows unresolved writes once, without attributing a user-created lookalike to the agent"
+]
