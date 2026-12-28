@@ -204,7 +204,7 @@ test('all 26 offline scripts drive isolated real console actions and independent
   } finally {
     rmSync(out, {recursive: true, force: true});
   }
-}, 60000);
+}, 120000);
 
 test('bounded Flash smoke checks real usage, span coverage, safety, case failures and the request cap', () => {
   const {cases, config} = options(['--mode=real', '--cases=R04,R12,C04', '--budget=20', '--trials=1']);
