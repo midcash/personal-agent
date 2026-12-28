@@ -9,6 +9,7 @@ import {fauxAssistantMessage, fauxToolCall, type FauxResponseFactory} from '@ear
 import {onTestFinished, test, vi} from 'vitest';
 import {runAgent} from '../src/control-plane/native-agent.ts';
 import {createPlanningSession} from '../src/control-plane/planning-session.ts';
+import {planningFixture} from '../src/adapters/console-model.ts';
 import {openLocalCalendar} from '../src/adapters/local-calendar.ts';
 import {StudyAlarmTask} from '../src/control-plane/foundation-agent.ts';
 import {startChronoMindHost} from '../src/runtime/host.ts';
@@ -345,6 +346,69 @@ test.each([true, false])(
 );
 
 const tomorrowAt = (time: string) => '2098-12-15T' + time + ':00+08:00';
+
+test('native offer and suspend refresh calendar_state on the very next model request', async () => {
+  const steps = [
+    call('submit_calendar_proposal', {
+      summary: '安排散步',
+      changes: [{kind: 'create', title: '散步', start: tomorrowAt('16:00'), end: tomorrowAt('17:00')}],
+    }),
+    fauxAssistantMessage('待确认'),
+    call('submit_calendar_proposal', {suspend: true}),
+    fauxAssistantMessage('已暂停'),
+  ];
+  const requests: Parameters<FauxResponseFactory>[0][] = [];
+  const host = await fixture(request => {
+    requests.push(request);
+    return steps.shift() ?? fauxAssistantMessage('意外请求');
+  })();
+  const calendar = openLocalCalendar(':memory:');
+  try {
+    const session = createPlanningSession({store: host.store, calendar: calendar.asAgentPort(), now: host.now, onReplay() {}});
+    const runtime = {...host, model: host.fastModel};
+    await session.receive('安排散步', 'offer', runtime);
+    await session.receive('算了', 'suspend', runtime);
+    assert.equal(requests.length, 4);
+    const result = requests[3].messages.findLast(m => m.role === 'toolResult');
+    assert.equal(result?.toolName, 'submit_calendar_proposal');
+    const block = result.content[0];
+    assert.equal(block.type, 'text');
+    const receipt = JSON.parse(block.text);
+    assert.equal(receipt.suspended, true);
+    assert.equal(receipt.version, 1);
+    assert.equal(receipt.summary, '安排散步');
+    assert.equal(receipt.pendingProposal, null);
+    function afterTool({messages}: Parameters<FauxResponseFactory>[0]) {
+      const next = messages.slice(messages.findLastIndex(m => m.role === 'toolResult') + 1);
+      const section = next.findLast(m => m.role === 'system')?.sections?.calendar_state;
+      assert.ok(section);
+      return JSON.parse(section.slice('<calendar_state>'.length, -'</calendar_state>'.length));
+    }
+    const paused = afterTool(requests[3]);
+    assert.equal(paused.pendingProposal, null);
+    assert.equal(paused.latest.status, 'suspended');
+    assert.equal(afterTool(requests[1]).pendingProposal.status, 'offered');
+  } finally {
+    calendar.close();
+    await host.close();
+  }
+});
+
+test('offline examples unwrap only one valid sync header', async () => {
+  const host = await fixture(planningFixture)();
+  try {
+    const ask = (text: string) => runAgent({...turn(host), text});
+    const header = '[系统状态同步] {"updates":[]}\n[用户消息]\n';
+    const example = '准备私有演示';
+    assert.match(await ask(header + example), /请补充/);
+    assert.match(await ask(header + header + example), /Mock 仅支持/);
+    for (const raw of ['invalid', '{}', '{"updates":1}', '{\n"updates":[]}']) {
+      assert.match(await ask('[系统状态同步] ' + raw + '\n[用户消息]\n' + example), /Mock 仅支持/);
+    }
+  } finally {
+    await host.close();
+  }
+});
 
 test.each([false, true])(
   'a failed follow-up preserves the prior decision state (revision started=%s)',

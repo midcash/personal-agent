@@ -20,9 +20,23 @@ const reading = '明天下午安排一小时阅读';
 const reschedule = '把阅读挪到后天下午';
 const choices = new Set([...demo, reading, reschedule, fixtures['PREF-01']]);
 
+function userText(content: string) {
+  const prefix = '[系统状态同步] ';
+  const separator = '\n[用户消息]\n';
+  const index = content.indexOf('\n');
+  if (!content.startsWith(prefix) || index < 0 || !content.startsWith(separator, index)) return content;
+  try {
+    const header = JSON.parse(content.slice(prefix.length, index));
+    if (Array.isArray(header?.updates) && Object.keys(header).length === 1) {
+      return content.slice(index + separator.length);
+    }
+  } catch { /* A malformed header is ordinary user text. */ }
+  return content;
+}
+
 export const planningFixture: FauxResponseFactory = ({messages}) => {
   const last = messages.findLastIndex(m => m.role === 'user');
-  const inputs = messages.flatMap(m => (m.role === 'user' && typeof m.content === 'string' ? [m.content] : []));
+  const inputs = messages.flatMap(m => (m.role === 'user' && typeof m.content === 'string' ? [userText(m.content)] : []));
   const latest = inputs.at(-1) ?? '';
   const text =
     latest === '请根据最新日历重新规划上一份已失效的草案。' ? (inputs.findLast(t => choices.has(t)) ?? '') : latest;

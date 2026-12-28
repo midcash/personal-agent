@@ -46,9 +46,14 @@ test('only a structured action may commit, then a native tool can move the same 
   const event = created.calendar.events[0];
   expect(event).toMatchObject({title: '阅读', version: 1, locked: false});
   const moved = await say('把阅读挪到后天下午');
+  const tools = moved.messages.at(-1)!.tools!;
+  expect(tools).toContain('list_events');
+  expect(tools.indexOf('list_events')).toBeLessThan(tools.indexOf('submit_calendar_proposal'));
+  expect(moved.plans.map(p => p.status)).toEqual(['done', 'offered']);
   expect(moved.plans[1].changes[0]).toMatchObject({kind: 'update', before: event, expectedVersion: 1, id: event.id});
   expect(moved.calendar.events).toEqual([event]);
   const result = await approve(moved);
+  expect(result.plans.map(p => p.changes[0].eventId)).toEqual([event.id, event.id]);
   expect(result.calendar.events).toHaveLength(1);
   expect(result.calendar.events[0]).toMatchObject({id: event.id, version: 2, start: moved.plans[1].changes[0].start});
   expect(result.messages.at(-1)).toMatchObject({verified: 1, writes: 1, tools: []});

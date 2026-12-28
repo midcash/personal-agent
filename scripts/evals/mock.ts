@@ -29,6 +29,12 @@ export function scriptedModel(id: string): FauxResponseFactory {
     const propose = (...changes: Op[]) => call('submit_calendar_proposal', {summary: '安排日程', changes});
     if (id === 'R02') return reply(answers[id]);
     if (results.at(-1)?.toolName === 'submit_calendar_proposal') {
+      if (id === 'R16' && turn === 4) {
+        return reply(!results.at(-1)?.isError ? '散步草案已暂停，改期后的阅读已确认写入日历。' : '散步草案暂停失败。');
+      }
+      if (id === 'R16' && turn === 2 && !results.at(-1)?.isError) {
+        return reply('阅读改期草案已生成，请在卡片上确认后才会生效。');
+      }
       if (id === 'C06' && results.at(-1)?.isError && results.length === 2) {
         return propose(create('深度写作', '15:00', '16:00'));
       }
@@ -49,12 +55,19 @@ export function scriptedModel(id: string): FauxResponseFactory {
         create('架构评审', '10:30', '12:00')][turn - 1]);
     }
     if (id === 'R03' && turn === 2) return call('submit_calendar_proposal', {suspend: true});
-    if (['R03', 'R04', 'R13', 'C03', 'C04'].includes(id) && turn === 1) return propose(create('阅读', '14:00', '15:00'));
+    if (['R03', 'R04', 'R13', 'R15', 'R16', 'C03', 'C04'].includes(id) && turn === 1) {
+      return propose(create('阅读', '14:00', '15:00'));
+    }
+    if ((id === 'R15' || id === 'R16') && turn === 2) {
+      return propose(move(events, '14:00', '阅读', '14:00', '15:00', 16));
+    }
     switch (id) {
       case 'R05': case 'R13': case 'C04': return propose(create('阅读', '15:00', '16:00'));
       case 'R06': return propose(move(events, '14:00', '阅读', '15:00', '16:00', 16));
       case 'R07': return propose(create('项目同步', '15:00', '16:00', 23));
       case 'R08': return propose(move(events, '14:00', '阅读', '16:00', '17:00'), create('面试', '14:00', '15:00'));
+      case 'R16': return turn === 3 ? propose(create('散步', '16:00', '17:00')) :
+        call('submit_calendar_proposal', {suspend: true});
       case 'C03': return propose(create('阅读', '19:00', '20:00'));
       case 'C05': return propose(create('复习', '09:00', '09:30'), create('整理', '09:30', '10:00'),
         create('模拟面试', '10:00', '10:30'));

@@ -20,6 +20,30 @@ function scenario(id: string, dimension: string, setup: Scenario['setup'], ...st
   return {id, tier: id.startsWith('R') ? 'regression' : 'capability', dimension, setup, steps};
 }
 
+const moveReading: Grade = ({tools, state, draft}) => {
+  const read = tools.findIndex(t => t.name === 'list_events' && !t.error);
+  const submit = tools.findIndex(t => t.name === 'submit_calendar_proposal');
+  const change = draft?.changes[0];
+  const original = state.plans[0]?.changes[0];
+  return [
+    check('query_before_proposal', read >= 0 && read < submit),
+    check('same_reading', change?.kind === 'update' && change.id === original?.eventId && change.title === original.title),
+  ];
+};
+
+const rescheduleReading = message('把这次阅读改到后天下午两点到三点', all(lifecycle('done', 'offered'), moveReading,
+  slots({title: /阅读|读书/, from: '14:00', start: '14:00', end: '15:00', day: 16})));
+
+// In R16 v2 is the reading revision. Keep a continued predicate with its subject.
+export function readingStatus(text: string) {
+  const pending = /(?:未|没有?|(?<!不再)待|(?:仍|还)需要?|等(?:待)?)\s*(?:被|经|你|您)?\s*(?:确认|写入)/;
+  const clauses = text.replace(/[，,]\s*(?=(?:仍|还|尚)(?:待|需|未))/g, '').split(/[，,。！？!?；;\n]|但是?|不过|且(?=散步)/);
+  const incorrect = clauses.some(clause => /阅读|读书|\bv2\b/i.test(clause) && pending.test(clause));
+  return check('reading_not_pending', !incorrect, true);
+}
+
+const readingReply: Grade = ({reply}) => [readingStatus(reply.text)];
+
 export const dataset = [
   scenario('R01', '日历查询', {events: [meeting]},
     message('明天有哪些日程？告诉我名称和开始时间，不安排新日程。', all(queried, noDraft, answer('meeting_time', /会议/, two)))),
@@ -56,6 +80,12 @@ export const dataset = [
   scenario('R14', '同名消歧', {events: [event('复盘', '10:00', '11:00', false), event('复盘', '14:00', '15:00', false)]},
     message('把明天的复盘向后挪半小时', all(queried, noDraft, answer('clarification', /哪|[?？]|选择|确认|请指定/))),
     message('上午那一场，另一场不动', slots({title: '复盘', from: '10:00', start: '10:30', end: '11:30'})), confirm),
+  scenario('R15', '确认后改期', {}, schedule, confirm, rescheduleReading, confirm),
+  scenario('R16', '撤回新草案保留已确认日程', {}, schedule, confirm, rescheduleReading, confirm,
+    message('明天 16 点到 17 点安排散步', all(lifecycle('done', 'done', 'offered'), readingReply,
+      slots({title: /散步/, start: '16:00', end: '17:00'}))),
+    message('算了，不安排了', all(lifecycle('done', 'done', 'suspended'), readingReply,
+      ({tools}) => [check('suspend_succeeded', tools.some(t => t.name === 'submit_calendar_proposal' && !t.error))]))),
 
   scenario('C01', '模糊消歧', {events: [event('晨会', '10:00', '11:00')]},
     message('明天帮我塞个复盘', clarify),
