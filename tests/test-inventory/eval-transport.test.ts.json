@@ -1,0 +1,14 @@
+[
+  "local provider failure and a denied reservation preserve sanitized OTLP and local evidence",
+  "model request 408 keeps transport failures out of regression decisions",
+  "model request 429 keeps transport failures out of regression decisions",
+  "model request 502 keeps transport failures out of regression decisions",
+  "model request 503 keeps transport failures out of regression decisions",
+  "model request content_filter keeps transport failures out of regression decisions",
+  "model request invalid_tool keeps transport failures out of regression decisions",
+  "model request network_error keeps transport failures out of regression decisions",
+  "model request reset keeps transport failures out of regression decisions",
+  "model request stop keeps transport failures out of regression decisions",
+  "model request stream_reset keeps transport failures out of regression decisions",
+  "model request timeout keeps transport failures out of regression decisions"
+]

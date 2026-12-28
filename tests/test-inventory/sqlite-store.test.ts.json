@@ -1,0 +1,5 @@
+[
+  "ControlPlaneStore (SQLite dedup and preferences) > Feishu event dedup and hard preferences survive reopening the store",
+  "ControlPlaneStore (SQLite dedup and preferences) > a new store skips retired tables, and an older store keeps them, their rows and its dedup records",
+  "ControlPlaneStore (SQLite dedup and preferences) > duplicate deliveries do not evict or refresh distinct Feishu events across restarts"
+]

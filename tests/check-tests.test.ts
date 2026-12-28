@@ -1,12 +1,16 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {describe, expect, onTestFinished, test} from 'vitest';
+import {afterEach, beforeEach, describe, expect, onTestFinished, test, vi} from 'vitest';
 import {
+  checkTestInventory,
   findInventoryProblems,
   findPropertyCoverageProblems,
+  inventoryShards,
   PROPERTY_MANIFEST,
+  readInventory,
   testOutcomes,
+  updateInventory,
 } from '../scripts/check-tests.ts';
 
 const RULES = `export type Window = {start: number; end: number};
@@ -145,7 +149,7 @@ describe('test inventory gate', () => {
   test('blocks a deleted or renamed test', () => {
     expect(run([both[0]])).toEqual(['test missing from the Vitest run: tests/rules.test.ts > width']);
     expect(run([both[0], {title: 'width stays positive'}])).toEqual([
-      'test not in tests/test-inventory.json: tests/rules.test.ts > width stays positive',
+      'test not in tests/test-inventory: tests/rules.test.ts > width stays positive',
       'test missing from the Vitest run: tests/rules.test.ts > width',
     ]);
   });
@@ -155,11 +159,135 @@ describe('test inventory gate', () => {
       .toEqual(['test did not pass (skipped): tests/rules.test.ts > width']);
     expect(run([...both, {title: 'later', status: 'todo'}]))
       .toEqual(['test did not pass (todo): tests/rules.test.ts > later']);
+    expect(run([both[0], {title: 'width', status: 'failed'}]))
+      .toEqual(['test did not pass (failed): tests/rules.test.ts > width']);
   });
 
   test('blocks duplicate test names, which would hide a deleted copy', () => {
     expect(run([...both, {title: 'width'}])).toEqual(['duplicate test name (2x), rename one: tests/rules.test.ts > width']);
     expect(findInventoryProblems([...inventory, inventory[1]], testOutcomes(report(root, both), root)))
-      .toEqual(['tests/test-inventory.json contains duplicate entries']);
+      .toEqual(['tests/test-inventory contains duplicate entries']);
+  });
+
+  const dir = 'tests/test-inventory';
+  const shard = dir + '/rules.test.ts.json';
+  const other = dir + '/sub/other.test.ts.json';
+  const passed = testOutcomes(report(root, both), root);
+  const success = {status: 0, outcomes: passed};
+  const read = (base: string, file: string) => fs.readFileSync(path.join(base, file), 'utf8');
+
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  test('round-trips nested shards, identical names across files and titles containing >', () => {
+    const base = project({[shard]: ['old']});
+    const tests = [{title: 'x > y', suites: ['suite']}, {title: 'Z'}];
+    const first = report(base, tests).testResults[0];
+    const second = {...first, name: path.join(base, 'tests/sub/other.test.ts')};
+    const outcomes = testOutcomes({testResults: [first, second]}, base);
+    const content = '[\n  "Z",\n  "suite > x > y"\n]\n';
+    expect(inventoryShards(outcomes)).toEqual(new Map([
+      ['tests/rules.test.ts', content], ['tests/sub/other.test.ts', content],
+    ]));
+    expect(updateInventory({status: 0, outcomes}, base)).toBe(0);
+    expect(read(base, shard)).toBe(content);
+    expect(read(base, other)).toBe(content);
+    expect(readInventory(base)).toEqual({ids: outcomes.map(t => t.id).sort(), problems: []});
+    expect(checkTestInventory(outcomes, base)).toBe(0);
+  });
+
+  test('rejects legacy, absent and non-directory inventories without secondary comparison errors', () => {
+    const base = project({[shard]: ['old'], 'tests/test-inventory.json': []});
+    expect(readInventory(base).problems).toEqual([expect.stringContaining('tests/test-inventory.json')]);
+    expect(checkTestInventory(passed, base)).toBe(1);
+    expect(console.error).not.toHaveBeenCalledWith(expect.anything(), expect.stringContaining('Vitest run'));
+    expect(readInventory(project()).problems).toEqual([expect.stringContaining('missing')]);
+    expect(readInventory(project({[dir]: 'file'})).problems).toEqual([expect.stringContaining('directory')]);
+  });
+
+  test('rejects hidden files and directories, non-JSON files and invalid shard paths', () => {
+    for (const entry of ['sub/notes.txt', '.hidden.test.ts.json', '.hidden/n.test.ts.json', 'sub/foo.json']) {
+      const base = project({[dir + '/' + entry]: ['name']});
+      expect(readInventory(base).problems).toEqual([expect.stringContaining(entry.split('/')[0])]);
+      expect(updateInventory(success, base)).toBe(1);
+      expect(fs.existsSync(path.join(base, shard))).toBe(false);
+    }
+  });
+
+  test('never follows inventory symlinks when reading, writing or removing shards', () => {
+    for (const link of [dir, dir + '/sub']) {
+      const base = project({'target/other.test.ts.json': ['keep']});
+      fs.mkdirSync(path.dirname(path.join(base, link)), {recursive: true});
+      fs.symlinkSync(path.join(base, 'target'), path.join(base, link), 'junction');
+      expect(readInventory(base).problems).toEqual([expect.stringMatching(/symlink/i)]);
+      expect(updateInventory(success, base)).toBe(1);
+      expect(read(base, 'target/other.test.ts.json')).toBe('["keep"]');
+      expect(fs.existsSync(path.join(base, shard))).toBe(false);
+    }
+  });
+
+  test('rejects malformed, non-string, blank, empty and duplicate shard entries', () => {
+    for (const invalid of ['{', {}, [1], [''], ['  '], [], ['same', 'same']]) {
+      const base = project({[shard]: invalid});
+      const before = read(base, shard);
+      expect(readInventory(base).problems).toEqual([expect.stringContaining(shard)]);
+      expect(updateInventory(success, base)).toBe(1);
+      expect(read(base, shard)).toBe(before);
+    }
+  });
+
+  test('checks all target paths before writing any shard', () => {
+    const base = project({[shard]: ['old']});
+    fs.mkdirSync(path.join(base, other), {recursive: true});
+    for (const file of ['tests/../outside.test.ts', 'tests/sub/other.test.ts']) {
+      const extra = {...passed[1], file, id: file + ' > width'};
+      expect(updateInventory({status: 0, outcomes: [...passed, extra]}, base)).toBe(1);
+      expect(read(base, shard)).toBe('["old"]');
+    }
+  });
+
+  test('refuses failed runs, missing or empty reports, non-passing and duplicate outcomes before mutations', () => {
+    const base = project({[shard]: ['old'], [other]: ['keep']});
+    for (const result of [
+      {...success, status: 1}, {status: 0, outcomes: undefined}, {status: 0, outcomes: []},
+      {status: 0, outcomes: [...passed, passed[0]]},
+      ...['failed', 'skipped', 'todo'].map(status => ({status: 0, outcomes: [{...passed[0], status}]})),
+    ]) {
+      expect(updateInventory(result, base)).toBe(1);
+      expect(read(base, shard)).toBe('["old"]');
+      expect(read(base, other)).toBe('["keep"]');
+    }
+  });
+
+  test('aborts all changes for an uncollected source and removes its shard only after deletion', () => {
+    const source = 'tests/sub/other.test.ts';
+    const base = project({[shard]: ['old'], [other]: ['keep'], [source]: '', [dir + '/gone.test.ts.json']: ['gone']});
+    expect(updateInventory(success, base)).toBe(1);
+    expect(console.error).toHaveBeenCalledWith(expect.anything(), expect.stringContaining(source));
+    expect(read(base, shard)).toBe('["old"]');
+    expect(read(base, other)).toBe('["keep"]');
+    expect(read(base, dir + '/gone.test.ts.json')).toBe('["gone"]');
+    fs.unlinkSync(path.join(base, source));
+    expect(updateInventory(success, base)).toBe(0);
+    expect(fs.existsSync(path.join(base, other))).toBe(false);
+    expect(fs.existsSync(path.join(base, dir + '/gone.test.ts.json'))).toBe(false);
+    expect(readInventory(base)).toEqual({ids: inventory, problems: []});
+  });
+
+  test('does not rewrite unchanged LF or CRLF shards on subsequent updates', () => {
+    const base = project({[shard]: ['old']});
+    expect(updateInventory(success, base)).toBe(0);
+    const write = vi.spyOn(fs, 'writeFileSync');
+    expect(updateInventory(success, base)).toBe(0);
+    expect(write).not.toHaveBeenCalled();
+    const crlf = read(base, shard).replaceAll('\n', '\r\n');
+    fs.writeFileSync(path.join(base, shard), crlf);
+    write.mockClear();
+    expect(updateInventory(success, base)).toBe(0);
+    expect(write).not.toHaveBeenCalled();
+    expect(read(base, shard)).toBe(crlf);
   });
 });

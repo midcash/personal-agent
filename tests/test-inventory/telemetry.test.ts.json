@@ -1,0 +1,10 @@
+[
+  "OpenTelemetry GenAI & Langfuse/Phoenix adapter > Console model requests use the explicit run parent without installing a global provider",
+  "OpenTelemetry GenAI & Langfuse/Phoenix adapter > model spans follow stream completion, preserve cache accounting and omit provider errors",
+  "OpenTelemetry GenAI & Langfuse/Phoenix adapter > official Langfuse Cloud origins select regional ingestion without treating custom roots as Langfuse",
+  "OpenTelemetry GenAI & Langfuse/Phoenix adapter > real OTLP HTTP exporter posts to trace paths exactly once and isolates backend headers",
+  "OpenTelemetry GenAI & Langfuse/Phoenix adapter > rejects partial Langfuse credentials only when exporting to Langfuse",
+  "OpenTelemetry GenAI & Langfuse/Phoenix adapter > resolves the Langfuse Cloud v4 trace endpoint and headers from a secret and project ID",
+  "OpenTelemetry GenAI & Langfuse/Phoenix adapter > supports custom OTLP endpoint (such as local Arize Phoenix) without Langfuse credentials",
+  "OpenTelemetry GenAI & Langfuse/Phoenix adapter > switching endpoints follows the new endpoint and never forwards Langfuse headers to a collector"
+]

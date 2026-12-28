@@ -1,0 +1,8 @@
+[
+  "calendar delete between proposal and confirmation invalidates update",
+  "calendar edit between proposal and confirmation invalidates update",
+  "calendar lock between proposal and confirmation invalidates update",
+  "new Console has no invented profile, reads time and agenda without making a proposal",
+  "only a structured action may commit, then a native tool can move the same event",
+  "replanning the reading example after a conflict keeps the original subject"
+]

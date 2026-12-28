@@ -26,7 +26,7 @@ Mock 可按界面示例查询日程、安排阅读及改期。真实模型通过
 - `npm.cmd run check:docs`：校验 Markdown 仓内相对链接、锚点与必要运行文件。
 - `npm.cmd run check`：依次执行文档检查、`tsc`、`eslint`（零警告）、`depcruise`（分层边界）、`knip`（全量与生产双扫死代码）、属性测试清单、`vitest` + 测试名清单核对，最后构建 Console。
 - `npm.cmd run check:ui` 依赖 `ego-browser`，默认在隔离 Mock 环境随机操作 100 步，失败时保存轨迹并尝试缩减。可加 `-- --steps=50` 调整步数，或加 `-- --replay=tests/ui-replays/today.json` 回放短用例。
-- `npm.cmd run test:inventory`：有意增删或改名用例后更新 [测试名清单](tests/test-inventory.json)。
+- `npm.cmd run test:inventory`：有意增删或改名用例后，按测试源文件更新[测试名清单](tests/test-inventory/)。
 - `npm.cmd start`：离线启动并关闭宿主自检（支持 `--data <目录>` 与 `--now-file <ISO时间或文件>`）。
 
 ```powershell

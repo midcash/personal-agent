@@ -1,0 +1,7 @@
+[
+  "UI properties allow different historical cards and distinguish blank, duplicate, stale and error states",
+  "random actions exercise valid simulated dates through the visible clock label",
+  "reduction isolates an ordered three-action failure from hundreds of unrelated actions and confirms minimality",
+  "seed determines the generated choices",
+  "unreproducible failures and exhausted shrink budgets are never labeled minimal"
+]

@@ -1,0 +1,4 @@
+[
+  "preference window and limit properties > a time window accepts exactly two different 24-hour HH:MM clocks",
+  "preference window and limit properties > hard preferences accept integer limits only inside their bounds, with the longest slot never below the shortest"
+]

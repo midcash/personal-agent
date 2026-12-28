@@ -1,0 +1,11 @@
+[
+  "calendar-time property tests > addDays satisfies identity, inverse, additivity, and exact UTC day delta",
+  "calendar-time property tests > instant rejects offset-less timestamps and calendar-overflow dates",
+  "calendar-time property tests > nowInDefaultZone matches Etc/GMT-8 wall clock and preserves exact millisecond epoch",
+  "calendar-time property tests > range accepts strictly increasing instants and rejects equal or inverted intervals",
+  "calendar-time property tests > resolveWhen is total on arbitrary and boundary-year structured inputs and enforces duration conservation and mutual exclusion",
+  "calendar-time property tests > wall times normalize equivalent fractions before checking DST gaps and overlaps",
+  "calendar-time property tests > zonedClock.format round-trips through instant across fixed and DST time zones",
+  "calendar-time property tests > zonedClock.resolve in DST zones either round-trips exact wall time or rejects gaps/ambiguities",
+  "calendar-time property tests > zonedClock.resolve is a strict inverse of format on fixed-offset time zones"
+]

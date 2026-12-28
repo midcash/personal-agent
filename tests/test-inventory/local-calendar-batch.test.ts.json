@@ -1,0 +1,8 @@
+[
+  "approved calendar batch > an expected version ahead of the stored version rejects the whole batch without a receipt",
+  "approved calendar batch > rechecks current rows after drafting, including newly locked, changed, deleted and overlapping events",
+  "approved calendar batch > rejects changes to receipt, key, operation order or content, even for independent reads",
+  "approved calendar batch > rejects malformed or expired intervals, duplicate targets, internal overlap and missing approvals",
+  "approved calendar batch > rolls back the first operation and receipt if the second SQL mutation fails",
+  "approved calendar batch > validates final state, binds an ordered receipt across restart and reads live rows independently"
+]
