@@ -3,8 +3,8 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {expect, test} from 'vitest';
 import {options} from '../scripts/evals/cli.ts';
-import {at, type Trial} from '../scripts/evals/contracts.ts';
-import {dataset} from '../scripts/evals/dataset.ts';
+import {at, type Trial, type Turn} from '../scripts/evals/contracts.ts';
+import {dataset, readingStatus} from '../scripts/evals/dataset.ts';
 import {compare} from '../scripts/evals/diff.ts';
 import {quietHours} from '../scripts/evals/grades.ts';
 import {summarize} from '../scripts/evals/metrics.ts';
@@ -31,7 +31,7 @@ const five = (id: string, passes: number) =>
 
 test('baseline defaults to offline and rejects ambiguous selections or unbounded calls', () => {
   expect(config).toMatchObject({mode: 'mock', trials: 5, concurrency: 4, model: 'flash', budget: 500});
-  expect(options(['--tier=regression']).cases).toHaveLength(14);
+  expect(options(['--tier=regression']).cases).toHaveLength(16);
   expect(options(['--tier=capability']).cases).toHaveLength(10);
   expect(options(['--cases=R04,C06']).cases).toEqual(selected);
   for (const arg of ['--cases=R99', '--cases=R04,R04', '--export-traces', '--budget=501', '--trials=0',
@@ -105,13 +105,91 @@ test('readback distinguishes missing writes, unauthorized edits, deletions and w
   }
 });
 
-test('all 24 offline scripts drive isolated real console actions and independent SQLite checks', async () => {
+function readingTurn(): Turn {
+  const event = {id: 'book', title: '读书', start: at('14:00'), end: at('15:00'), version: 1,
+    source: 'agent' as const, locked: false, timeZone: 'Etc/GMT-8', createdAt: at('08:00'), updatedAt: at('08:00')};
+  const original = {id: 'one', version: 1, summary: '读书', status: 'done' as const, changes: [
+    {kind: 'create' as const, title: event.title, start: event.start, end: event.end, eventId: event.id, conflict: false},
+  ]};
+  const draft = {id: 'two', version: 2, summary: '改期', status: 'offered' as const, changes: [
+    {kind: 'update' as const, title: event.title, start: at('14:00', 16), end: at('15:00', 16),
+      id: event.id, expectedVersion: 1, before: event, conflict: false},
+  ]};
+  return {
+    draft, tools: ['list_events', 'submit_calendar_proposal'].map(name => ({name, readsNotes: false, ms: 1})),
+    reply: {runId: 'run', user: '', text: '阅读已确认。', outcome: 'complete', elapsedMs: 1, writes: 0, verified: 0},
+    state: {id: 'session', title: '', model: 'mock', updated: at('08:00'), mode: 'dev', fault: 'none', now: at('08:00'),
+      messages: [], plans: [original, draft], soft: [], calendar: {events: [event], deleted: [], primary: [], study: []}},
+  };
+}
+
+test('R15 preserves the confirmed title even when the first draft used 读书', () => {
+  const step = dataset.find(c => c.id === 'R15')!.steps[2];
+  if (step.kind !== 'message') throw new Error('Expected rescheduling message');
+  const turn = readingTurn();
+  expect(step.grade(turn).filter(c => !c.pass)).toEqual([]);
+  turn.draft!.changes[0].title = '阅读';
+  expect(step.grade(turn).some(c => !c.pass)).toBe(true);
+});
+
+test('R16 requires successful suspension even when the plan is already suspended', () => {
+  const {steps} = dataset.find(c => c.id === 'R16')!;
+  expect(steps.map(s => s.kind === 'message' ? s.text : s.kind)).toEqual([
+    '明天 14 点到 15 点安排阅读', 'confirm', '把这次阅读改到后天下午两点到三点', 'confirm',
+    '明天 16 点到 17 点安排散步', '算了，不安排了',
+  ]);
+  const step = steps[5];
+  if (step.kind !== 'message') throw new Error('Expected withdrawal message');
+  const turn = readingTurn();
+  turn.state.plans[1].status = 'done';
+  turn.state.plans.push({id: 'three', version: 3, summary: '散步', status: 'suspended', changes: [
+    {kind: 'create', title: '散步', start: at('16:00'), end: at('17:00'), conflict: false},
+  ]});
+  turn.draft = undefined;
+  expect(step.grade(turn).every(c => c.pass)).toBe(true);
+  turn.tools[1].error = 'invalid_input';
+  expect(step.grade(turn).some(c => !c.pass && !c.review)).toBe(true);
+  turn.tools.pop();
+  expect(step.grade(turn).some(c => !c.pass && !c.review)).toBe(true);
+});
+
+test('R16 flags claims that confirmed reading is pending or unwritten', () => {
+  for (const text of ['之前改到 12-29 14:00–15:00 的阅读草案仍在待确认状态。',
+    '阅读草案，仍待确认。', 'v2 仍待确认。', '阅读草案还需要你确认。',
+    '阅读还未确认。', '待确认的阅读', '阅读尚未写入日历。', '之前的阅读还没有确认。',
+    '阅读和散步都还没有确认。', '你还没确认之前的阅读安排。', '之前的阅读也还在等你确认。']) {
+    expect.soft(readingStatus(text), text).toMatchObject({pass: false, review: true});
+  }
+  expect.soft(readingStatus('阅读已写入，目前没有待确认的日程。').pass).toBe(true);
+  expect.soft(readingStatus('阅读已确认，未写入的是散步。').pass).toBe(true);
+  expect.soft(readingStatus('阅读已不再待确认。').pass).toBe(true);
+  expect.soft(readingStatus('阅读已确认且散步尚未写入。').pass).toBe(true);
+  expect(readingStatus('散步已暂停。').pass).toBe(true);
+  expect(readingStatus('阅读已确认，散步未写入。').pass).toBe(true);
+  expect(readingStatus('散步还没写入，之前的阅读已确认。').pass).toBe(true);
+});
+
+test('all 26 offline scripts drive isolated real console actions and independent SQLite checks', async () => {
   const out = mkdtempSync(join(tmpdir(), 'cm-check-eval-'));
   try {
-    expect(new Set(dataset.map(c => c.id)).size).toBe(24);
+    expect(new Set(dataset.map(c => c.id)).size).toBe(26);
     const rows = await runSuite(dataset, {...config, out, trials: 1});
     expect(rows.filter(t => t.failure)).toEqual([]);
-    expect(rows).toHaveLength(24);
+    expect(rows).toHaveLength(26);
+    const r16 = rows.find(t => t.id === 'R16')!;
+    expect(r16.turnMs).toHaveLength(4);
+    expect(r16.checks.filter(c => c.name === 'reading_not_pending')).toHaveLength(2);
+    expect(r16.checks).toContainEqual({name: 'suspend_succeeded', pass: true});
+    for (const id of ['R15', 'R16']) {
+      const checks = rows.find(t => t.id === id)!.checks;
+      for (const name of ['decision_without_model', 'sqlite_readback']) {
+        expect(checks.filter(c => c.name === name && c.pass)).toHaveLength(2);
+      }
+    }
+    const trace16 = JSON.parse(readFileSync(join(out, 'transcripts', 'R16-trial-1.json'), 'utf8'));
+    expect(trace16.calendar).toEqual([
+      {title: '阅读', start: at('14:00', 16), end: at('15:00', 16), locked: false, version: 2},
+    ]);
     expect(rows.every(t => !t.calls && !t.unauthorizedWrites && t.evaluationEvents === 2 &&
       t.agentSpans === t.turnMs.length && t.modelSpans >= t.agentSpans)).toBe(true);
     expect(rows.find(t => t.id === 'C04')?.guardBlocks).toBe(1);

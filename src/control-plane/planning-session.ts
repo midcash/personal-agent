@@ -4,7 +4,7 @@ import type {ControlPlaneStore} from '../adapters/sqlite-store.ts';
 import {CalendarDomainError, type AgentCalendarPort} from '../core/calendar.ts';
 import {nowInDefaultZone} from '../core/calendar-time.ts';
 import type {Decision} from '../core/console-contracts.ts';
-import {ProposalInput, QueryWindow, resolveDate, type Replay} from '../core/planning.ts';
+import {ProposalInput, QueryWindow, resolveDate, type Plan, type Replay} from '../core/planning.ts';
 import {calendarActions} from './calendar-write.ts';
 import {runAgent, type AgentRuntime} from './native-agent.ts';
 
@@ -16,10 +16,41 @@ interface Dependencies {
   onToolStart?(name: string, readsNotes: boolean): ((failure?: string) => void) | undefined;
 }
 type Runtime = {harness: Harness; agentRuntime: AgentRuntime; model: ModelRef; mode: string};
+type SyncedPlans = {conversationId: string; plans: Record<number, Plan['status']>};
 const suspend = z.strictObject({suspend: z.literal(true)});
 const empty = z.strictObject({});
 
 class ToolInputError extends Error {}
+
+function safeJson(value: object) {
+  return JSON.stringify(value).replaceAll('<', '\\u003c').replaceAll('>', '\\u003e');
+}
+
+function proposalSummary({version, status, summary, eventIds, changes}: Plan) {
+  return {
+    version, status, summary, eventIds,
+    changes: changes.map(c => ({
+      kind: c.kind, title: c.title, start: c.start, end: c.end,
+      id: c.kind === 'update' ? c.id : undefined,
+    })),
+  };
+}
+
+function readSyncedPlans(raw?: string): SyncedPlans | undefined {
+  if (!raw) return;
+  try {
+    const synced: SyncedPlans = JSON.parse(raw);
+    return synced?.plans ? synced : undefined;
+  } catch {
+    // A broken cursor can be rebuilt from the plans after a successful turn.
+    return undefined;
+  }
+}
+
+function planCursor(conversationId: string, plans: Plan[]) {
+  const cursor: SyncedPlans = {conversationId, plans: Object.fromEntries(plans.map(p => [p.version, p.status]))};
+  return JSON.stringify(cursor);
+}
 
 // Only validation of the model's own input may return schema details to the model.
 function parseInput<T>(parse: () => T): T {
@@ -55,6 +86,7 @@ export function createPlanningSession({store, calendar, now, onReplay, onToolSta
       return {text: '请先核对上一份草案的写入结果。'};
     }
     const key = 'conversation.' + runtime.mode;
+    const syncKey = 'syncedPlans.' + runtime.mode;
     const seen = new Map<string, number>();
     const turnTime = now();
     let proposal: string | undefined;
@@ -86,14 +118,27 @@ export function createPlanningSession({store, calendar, now, onReplay, onToolSta
         }
         case 'submit_calendar_proposal': {
           if (proposal) throw new ToolInputError('本轮已提交草案。');
-          actions.suspend();
-          if (suspend.safeParse(args).success) return {suspended: true};
+          if (suspend.safeParse(args).success) {
+            const suspended = actions.suspend();
+            if (!suspended) {
+              throw new ToolInputError('当前没有待确认草案可暂停；已写入日程不会被此操作撤回。');
+            }
+            return {
+              suspended: true,
+              version: suspended.version,
+              summary: suspended.summary,
+              pendingProposal: null,
+              message: '已暂停该待确认草案；当前已无待确认草案，先前已确认写入的日程不受影响。',
+            };
+          }
           const draft = parseInput(() => ProposalInput.parse(args));
           for (const c of draft.changes) {
             if (c.kind === 'update' && seen.get(c.id) !== c.expectedVersion) {
               throw new ToolInputError('请先查询目标日程，使用本轮读取的 id 和 version。');
             }
           }
+          // A valid revision supersedes the old approval even if calendar checks later fail.
+          actions.suspend();
           const plan = actions.offer(draft);
           proposal = plan.id;
           return {status: 'offered', version: plan.version, message: '尚未写入，请用户在卡片确认。'};
@@ -103,26 +148,44 @@ export function createPlanningSession({store, calendar, now, onReplay, onToolSta
       }
     }
 
+    function buildCalendarState() {
+      const plans = store.listPlans();
+      const plan = plans.at(-1);
+      const latest = plan && {
+        ...proposalSummary(plan),
+        deadline: plan.deadline,
+        taskCount: plan.taskCount,
+        minutesEach: plan.minutesEach,
+      };
+      // Only the editable draft needs the full changes so a revision can preserve its notes.
+      return safeJson({
+        at: nowInDefaultZone(turnTime),
+        latest,
+        pendingProposal: plan?.status === 'offered' ? {...latest, changes: plan.changes} : null,
+        recentProposals: plans.slice(-10).map(proposalSummary),
+      });
+    }
+
     // Never send persistence errors, receipts or the previous model transcript into the provider.
     try {
+      const initialPlans = store.listPlans();
+      let conversationId = store.getMeta(key);
+      const synced = readSyncedPlans(store.getMeta(syncKey));
+      const updates = conversationId && synced?.conversationId === conversationId
+        ? initialPlans.filter(p => p.status !== 'offered' && synced.plans[p.version] !== p.status).map(proposalSummary)
+        : [];
       const text = await runAgent({
         ...runtime,
-        text: input,
-        conversationId: store.getMeta(key),
-        onConversationId: id => store.setMeta(key, id),
-        context: JSON.stringify({
-          at: nowInDefaultZone(turnTime),
-          latest: current && {
-            summary: current.summary,
-            version: current.version,
-            status: current.status,
-            changes: current.changes,
-            deadline: current.deadline,
-            taskCount: current.taskCount,
-            minutesEach: current.minutesEach,
-            eventIds: current.eventIds,
-          },
-        }),
+        text: updates.length || input.startsWith('[系统状态同步]')
+          ? `[系统状态同步] ${safeJson({updates})}\n[用户消息]\n${input}` : input,
+        conversationId,
+        onConversationId(id) {
+          // Bind the pre-tool baseline even if the first reply fails after creating a draft.
+          if (synced?.conversationId !== id) store.setMeta(syncKey, planCursor(id, initialPlans));
+          store.setMeta(key, id);
+          conversationId = id;
+        },
+        context: buildCalendarState,
         onUsage: usage => log({operation: 'model', usage}),
         execute(name, args) {
           const notes = name === 'list_events' && typeof args === 'object' && args !== null &&
@@ -146,6 +209,8 @@ export function createPlanningSession({store, calendar, now, onReplay, onToolSta
           }
         },
       });
+      // Include this turn's tool actions. Failed turns must leave unseen decisions pending.
+      if (conversationId) store.setMeta(syncKey, planCursor(conversationId, store.listPlans()));
       log({
         operation: proposal ? 'offer' : 'reply',
         version: proposal ? store.latestPlan()?.version : undefined,

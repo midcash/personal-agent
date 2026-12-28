@@ -94,9 +94,11 @@ export function calendarActions({store, calendar, now, log}: Dependencies) {
     store.savePlan(plan);
   }
 
-  function suspend() {
+  function suspend(): Plan | undefined {
     const plan = store.latestPlan();
-    if (plan?.status === 'offered') transition(plan, 'suspended');
+    if (plan?.status !== 'offered') return undefined;
+    transition(plan, 'suspended');
+    return plan;
   }
 
   function offer(input: unknown): Plan {
