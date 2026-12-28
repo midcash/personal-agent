@@ -280,7 +280,7 @@ export function findInventoryProblems(expected: readonly string[], outcomes: rea
 }
 
 function validPart(part: string): boolean {
-  return !!part && !part.startsWith('.') && !part.includes('\0') && !/[\\:]/.test(part);
+  return !!part && !part.startsWith('.') && !part.includes('\0') && !/[\\:>]/.test(part);
 }
 
 function validTestFile(file: string): boolean {
@@ -345,7 +345,7 @@ function scanInventory(root: string) {
           continue;
         }
         try {
-          const text = fs.readFileSync(path.join(root, file), 'utf8');
+          const text = new TextDecoder('utf-8', {fatal: true}).decode(fs.readFileSync(path.join(root, file)));
           for (const name of readShard(text)) ids.push(`${source} > ${name}`);
           shards.set(source, text.replaceAll('\r\n', '\n'));
         } catch (error) {
@@ -412,8 +412,41 @@ function sourceMissing(root: string, file: string): boolean {
   return false;
 }
 
+/** Check each path from the top down, including parents that are only planned so far. */
+function targetProblem(root: string, files: Iterable<string>, shards: Map<string, string>): string | undefined {
+  const planned = new Map<string, {path: string; directory: boolean}>();
+  for (const file of files) {
+    const target = shardPath(file);
+    let current = '';
+    for (const part of target.split('/')) {
+      const parent = current;
+      current = path.posix.join(parent, part);
+      const directory = current !== target;
+      const key = process.platform === 'win32' ? current.toLowerCase() : current;
+      const previous = planned.get(key);
+      if (previous && (previous.directory !== directory || previous.path !== current)) {
+        return `${target}: conflicting shard paths at ${previous.path}`;
+      }
+      if (previous) continue;
+      const entry = fs.lstatSync(path.join(root, current), {throwIfNoEntry: false});
+      if (entry?.isSymbolicLink()) return `${current}: symlinks are not allowed`;
+      if (entry && (directory ? !entry.isDirectory() : !entry.isFile() || !shards.has(file))) {
+        return `${current}: shard path already occupied`;
+      }
+      if (entry && directory && !fs.readdirSync(path.join(root, parent)).includes(part)) {
+        return `${current}: directory casing differs from disk`;
+      }
+      planned.set(key, {path: current, directory});
+    }
+  }
+}
+
+export function updateInventory(result: ReturnType<typeof runVitest>, root = ROOT): 0 | 1 {
+  return applyInventory(result, root) ? 1 : 0;
+}
+
 /** Validate the entire run and all prospective removals before the first mutation. */
-export function updateInventory({status, outcomes}: ReturnType<typeof runVitest>, root = ROOT): number {
+function applyInventory({status, outcomes}: ReturnType<typeof runVitest>, root: string): number {
   if (status !== 0) return reportProblems([`Vitest exited with status ${status}`]);
   if (!outcomes) return reportProblems(['Vitest wrote no JSON report']);
   if (!outcomes.length) return reportProblems(['Vitest collected no tests']);
@@ -427,13 +460,8 @@ export function updateInventory({status, outcomes}: ReturnType<typeof runVitest>
   const {ids, problems, shards} = scanInventory(root);
   if (problems.length) return reportProblems(problems);
   const targets = inventoryShards(outcomes);
-  for (const file of targets.keys()) {
-    if (shards.has(file)) continue;
-    const target = shardPath(file);
-    if (fs.lstatSync(path.join(root, target), {throwIfNoEntry: false})) {
-      problems.push(`${target}: shard path already occupied`);
-    }
-  }
+  const conflict = targetProblem(root, targets.keys(), shards);
+  if (conflict) return reportProblems([conflict]);
   const removals: string[] = [];
   for (const file of shards.keys()) {
     if (targets.has(file)) continue;

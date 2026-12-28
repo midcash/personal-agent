@@ -174,6 +174,7 @@ describe('test inventory gate', () => {
   const other = dir + '/sub/other.test.ts.json';
   const passed = testOutcomes(report(root, both), root);
   const success = {status: 0, outcomes: passed};
+  const widthIn = (file: string) => ({...passed[1], file, id: file + ' > width'});
   const read = (base: string, file: string) => fs.readFileSync(path.join(base, file), 'utf8');
 
   beforeEach(() => {
@@ -242,10 +243,60 @@ describe('test inventory gate', () => {
   test('checks all target paths before writing any shard', () => {
     const base = project({[shard]: ['old']});
     fs.mkdirSync(path.join(base, other), {recursive: true});
-    for (const file of ['tests/../outside.test.ts', 'tests/sub/other.test.ts']) {
-      const extra = {...passed[1], file, id: file + ' > width'};
-      expect(updateInventory({status: 0, outcomes: [...passed, extra]}, base)).toBe(1);
+    for (const file of ['tests/../outside.test.ts', 'tests/sub/other.test.ts', 'tests/a.test.ts > b.test.ts']) {
+      expect(updateInventory({status: 0, outcomes: [...passed, widthIn(file)]}, base)).toBe(1);
       expect(read(base, shard)).toBe('["old"]');
+    }
+  });
+
+  test('rejects malformed UTF-8 even inside an otherwise valid JSON string', () => {
+    const base = project({[shard]: ['old']});
+    const bytes = Buffer.from([0x5b, 0x22, 0xff, 0x22, 0x5d]);
+    fs.writeFileSync(path.join(base, shard), bytes);
+    expect(readInventory(base).problems).toEqual([expect.stringContaining(shard)]);
+    expect(updateInventory(success, base)).toBe(1);
+    expect(fs.readFileSync(path.join(base, shard))).toEqual(bytes);
+  });
+
+  test('returns exit code 1 for 256 update errors and reports every failure', () => {
+    const base = project({[shard]: ['old']});
+    const tests = Array.from({length: 256}, (_, i) => ({title: String(i), status: 'failed'}));
+    expect(updateInventory({status: 0, outcomes: testOutcomes(report(base, tests), base)}, base)).toBe(1);
+    expect(console.error).toHaveBeenCalledTimes(256);
+    expect(read(base, shard)).toBe('["old"]');
+  });
+
+  test('rejects new shard file and directory collisions in either order before writing', () => {
+    const base = project({[shard]: ['old']});
+    const a = widthIn('tests/a.test.ts');
+    const b = widthIn('tests/a.test.ts.json/b.test.ts');
+    for (const pair of [[a, b], [b, a]]) {
+      expect(updateInventory({status: 0, outcomes: [...passed, ...pair]}, base)).toBe(1);
+      expect(read(base, shard)).toBe('["old"]');
+      expect(fs.readdirSync(path.join(base, dir))).toEqual(['rules.test.ts.json']);
+    }
+  });
+
+  test('checks existing shard files and their parents with lstat before updating', () => {
+    const base = project({[other]: ['old']});
+    const stat = vi.spyOn(fs, 'lstatSync');
+    expect(updateInventory({status: 0, outcomes: [widthIn('tests/sub/other.test.ts')]}, base)).toBe(0);
+    for (const file of [dir + '/sub', other]) {
+      expect(stat).toHaveBeenCalledWith(path.join(base, file), {throwIfNoEntry: false});
+    }
+  });
+
+  test('rejects mismatched casing when a target parent aliases an existing directory', () => {
+    const base = project({[shard]: ['old'], [other]: ['keep']});
+    const aliases = fs.existsSync(path.join(base, dir, 'Sub'));
+    const outcomes = [...passed, widthIn('tests/Sub/new.test.ts')];
+    expect(updateInventory({status: 0, outcomes}, base)).toBe(aliases ? 1 : 0);
+    if (aliases) {
+      expect(read(base, shard)).toBe('["old"]');
+      expect(read(base, other)).toBe('["keep"]');
+      expect(fs.existsSync(path.join(base, dir, 'sub/new.test.ts.json'))).toBe(false);
+    } else {
+      expect(checkTestInventory(outcomes, base)).toBe(0);
     }
   });
 
