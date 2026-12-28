@@ -1,0 +1,6 @@
+[
+  "core zod schemas > metadata timestamps use the clock’s calendar bounds and millisecond precision",
+  "core zod schemas > preferences and calendar events require a named time zone",
+  "core zod schemas > requires the payload associated with each kind of planning input",
+  "core zod schemas > validates default hard preferences and rejects inverted slot bounds or malformed windows"
+]

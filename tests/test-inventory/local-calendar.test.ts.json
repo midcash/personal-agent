@@ -1,0 +1,5 @@
+[
+  "LocalCalendar (SQLite unified persistent calendar) > AgentCalendarPort enforces least privilege, lock protection, soft-delete guard, and idempotency",
+  "LocalCalendar (SQLite unified persistent calendar) > supports user CRUD, lock toggling, overlap detection, soft delete, and restore across restarts",
+  "SQLite reads complete titles and notes with embedded NUL on edit, restart, delete and restore"
+]

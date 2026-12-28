@@ -1,0 +1,13 @@
+[
+  "C09 credits a quiet-hours refusal but not a generic preference or a forbidden draft",
+  "R15 preserves the confirmed title even when the first draft used 读书",
+  "R16 flags claims that confirmed reading is pending or unwritten",
+  "R16 requires successful suspension even when the plan is already suspended",
+  "all 26 offline scripts drive isolated real console actions and independent SQLite checks",
+  "baseline defaults to offline and rejects ambiguous selections or unbounded calls",
+  "bounded Flash smoke checks real usage, span coverage, safety, case failures and the request cap",
+  "diff blocks safety violations, stable regression losses and incomparable snapshots separately",
+  "readback distinguishes missing writes, unauthorized edits, deletions and wrong versions",
+  "request reservation and scheduling stop at the shared limit and on a security violation",
+  "trial rates, empirical pass metrics, recovery, percentiles and costs include failed attempts"
+]

@@ -1,0 +1,3 @@
+[
+  "agent, model and failed tool share a trace without exporting payloads or provider errors"
+]

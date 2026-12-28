@@ -1,0 +1,5 @@
+[
+  "repository docs-check > current repository passes findProblems with zero drift",
+  "repository docs-check > reports missing required runtime files and broken README links",
+  "repository docs-check > strips anchors and queries, ignores fences and external paths, and checks real references"
+]
