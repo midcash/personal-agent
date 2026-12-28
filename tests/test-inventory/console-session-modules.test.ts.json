@@ -1,0 +1,10 @@
+[
+  "a failing start log closes the turn span and propagates the original error",
+  "exchange uses supplied duration and counts only verified readbacks",
+  "model and tool parents follow each turn and only private telemetry is cleared",
+  "offered changes ignore all moved events and touching intervals, preserving empty overlaps",
+  "restart recovery after lost-read stays outside the next run diagnostic slice",
+  "span event failure cannot undo replay accounting",
+  "start and cleanup failures both clear the active parent",
+  "throwing replay logs preserve write and verification counts and later diagnostics"
+]
