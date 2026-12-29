@@ -306,7 +306,7 @@ export function createConsole(settings: Settings) {
       })
       .parse(req.body);
     return s.serial(() => {
-      const existing = s.calendar.getEvent(targetId);
+      const existing = s.getEvent(targetId);
       if (!existing) throw new CalendarDomainError('not_found', '日程不存在');
       const [start, end] =
         data.start !== undefined || data.end !== undefined

@@ -8,7 +8,7 @@ import type {Harness} from '@earendil-works/pi-durable';
 import {expect, onTestFinished, test, vi} from 'vitest';
 import {consoleCalendar} from '../src/adapters/console-calendar.ts';
 import {openControlPlaneStore} from '../src/adapters/sqlite-store.ts';
-import {calendarActions} from '../src/control-plane/calendar-write.ts';
+import {bindCalendarActions} from '../src/control-plane/calendar-write.ts';
 import {AgentRuntime} from '../src/control-plane/native-agent.ts';
 import {createPlanningSession} from '../src/control-plane/planning-session.ts';
 import {DEFAULT_HARD_PREFERENCES} from '../src/core/schemas.ts';
@@ -24,11 +24,13 @@ const draft = {summary: '准备面试', changes: [change]};
 
 function fixture() {
   const dir = mkdtempSync(join(tmpdir(), 'cm-step3-'));
-  const simulator = consoleCalendar(join(dir, 'calendar.sqlite'), now);
+  const calendarPath = join(dir, 'calendar.sqlite');
+  const simulator = consoleCalendar(calendarPath, now);
+  const createActions = bindCalendarActions(simulator.ports);
   const path = join(dir, 'control.sqlite');
   let store = openControlPlaneStore(path);
   function open() {
-    return calendarActions({calendar: simulator.port, store, now, log: () => {}});
+    return createActions({store, now, log: () => {}});
   }
   function reopen() {
     store.close();
@@ -40,12 +42,17 @@ function fixture() {
     store.close();
     rmSync(dir, {recursive: true, force: true});
   });
-  return {...open(), get store() { return store; }, path, reopen, simulator, events: () => simulator.actual.listEvents()};
+  return {
+    ...open(), get store() { return store; }, path, calendarPath, reopen, simulator, createActions,
+    events: () => simulator.actual.listEvents(),
+  };
 }
 
 function planningFixture() {
   const f = fixture();
-  const open = () => createPlanningSession({store: f.store, calendar: f.simulator.port, now, onReplay() {}});
+  const open = () => createPlanningSession({
+    store: f.store, calendar: f.simulator.ports.reader, createActions: f.createActions, now, onReplay() {},
+  });
   let session = open();
   const agentRuntime = new AgentRuntime();
   const run = vi.fn<AgentRuntime['run']>().mockResolvedValue('已查看');
@@ -56,9 +63,9 @@ function planningFixture() {
   const runtime = {agentRuntime, harness: {} as Harness, model: {provider: 'faux', modelId: 'faux-1'}, mode: 'offline'};
   let turn = 0;
   async function ask(input = '查看安排') {
-    await session.receive(input, String(++turn), runtime);
+    const reply = await session.receive(input, String(++turn), runtime);
     expect(run).toHaveBeenCalledTimes(turn);
-    return run.mock.lastCall![0];
+    return {...run.mock.lastCall![0], reply};
   }
   const context = async () => {
     const {context} = await ask();
@@ -130,9 +137,10 @@ test('a failed first reply still syncs the subsequent card confirmation after re
     execute('submit_calendar_proposal', draft);
     throw new Error('reply failed');
   });
-  await ask('安排面试');
+  const {reply} = await ask('安排面试');
   expect(f.store.readReplay().at(-1)?.outcome).toBe('turn-failed');
   expect(f.store.latestPlan()?.status).toBe('offered');
+  expect(reply?.proposal).toBe(f.store.latestPlan()!.id);
   await decide('confirm');
   restart();
   const {text} = await ask();
@@ -214,6 +222,28 @@ test('invalid parameters and unqueried updates leave the offered draft actionabl
   expect(f.store.latestPlan()).toEqual(original);
   await decide('confirm');
   expect(f.store.latestPlan()?.status).toBe('done');
+});
+
+test('a previous turn’s event version cannot authorize an update or suspend the offered draft', async () => {
+  const {f, run, ask, submit, decide} = planningFixture();
+  const event = f.simulator.actual.createUserEvent({
+    title: '阅读', start: change.end, end: '2026-12-13T11:00:00+08:00', locked: false,
+  }).event;
+  const original = f.offer(draft);
+  let listed: unknown;
+  run.mockImplementationOnce(async ({execute}) => {
+    listed = execute('list_events', {start: event.start, end: event.end});
+    return '已查询';
+  });
+  await ask();
+  expect(listed).toMatchObject([{id: event.id, version: event.version}]);
+
+  const update = {...change, kind: 'update', id: event.id, expectedVersion: event.version};
+  await expect(submit({...draft, changes: [update]})).rejects.toThrow('请先查询目标日程');
+  expect(f.store.latestPlan()).toEqual(original);
+  await decide('confirm');
+  expect(f.store.latestPlan()?.status).toBe('done');
+  expect(f.simulator.actual.getEvent(event.id)).toEqual(event);
 });
 
 test('calendar_state includes notes only in the pending draft and drops them after confirmation', async () => {
@@ -333,10 +363,32 @@ test('mixed update and creation are reviewed together and verified by identity a
   expect(f.events()).toEqual(actual);
 });
 
+test('restart leaves a writing plan without a receipt unresolved and never commits it', () => {
+  const {f, restart} = planningFixture();
+  const plan = f.offer(draft);
+  const approval = {approvalId: 'confirmed', confirmedAt: '2026-12-12T09:00:00+08:00'};
+  f.store.savePlan({...plan, status: 'writing', approval});
+  const commit = vi.spyOn(f.simulator.ports.committer, 'applyBatch');
+  const read = vi.spyOn(f.simulator.ports.reconciler, 'readBatch');
+  const db = new DatabaseSync(f.calendarPath, {readOnly: true});
+  try {
+    restart();
+    expect(f.store.latestPlan()).toEqual({...plan, status: 'unresolved', approval});
+    expect(read).toHaveBeenCalledExactlyOnceWith({
+      approval, changes: plan.changes, idempotencyKey: plan.id + ':' + plan.version,
+    });
+    expect(commit).toHaveBeenCalledTimes(0);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM calendar_events').get()?.n).toBe(0);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM calendar_idempotency').get()?.n).toBe(0);
+  } finally {
+    db.close();
+  }
+});
+
 test('unverified receipt blocks further proposals, a lookalike cannot pass and manual close never retries', () => {
   const f = fixture();
   const p = f.offer(draft);
-  f.simulator.port.applyBatch = () => {
+  f.simulator.ports.committer.applyBatch = () => {
     throw Error('disconnected');
   };
   f.decide({proposalId: p.id, version: p.version, action: 'confirm'});
@@ -352,14 +404,17 @@ test('unverified receipt blocks further proposals, a lookalike cannot pass and m
 test('a mismatched description alone keeps a committed proposal unresolved until readback agrees', () => {
   const f = fixture();
   const p = f.offer({...draft, changes: [{...change, description: '带上简历'}]});
-  const {port} = f.simulator;
-  const read = port.readBatch;
-  port.readBatch = input => read(input)?.map(event => ({...event, description: '错误备注'}));
+  const {reconciler} = f.simulator.ports;
+  const read = reconciler.readBatch;
+  reconciler.readBatch = input => {
+    const receipt = read(input);
+    return receipt && {events: receipt.events.map(event => ({...event, description: '错误备注'}))};
+  };
   f.decide({proposalId: p.id, version: p.version, action: 'confirm'});
   expect(f.store.latestPlan()?.status).toBe('unresolved');
   const written = f.events();
   expect(written).toMatchObject([{description: '带上简历'}]);
-  port.readBatch = read;
+  reconciler.readBatch = read;
   expect(f.recover()).toBe('done');
   expect(f.events()).toEqual(written);
 });
@@ -453,8 +508,7 @@ test('only one matching decision in any replay order can write, verify or reject
         const store = openControlPlaneStore(':memory:');
         try {
           let writes = 0;
-          const actions = calendarActions({
-            calendar: simulator.port,
+          const actions = bindCalendarActions(simulator.ports)({
             store,
             now,
             log(e) {

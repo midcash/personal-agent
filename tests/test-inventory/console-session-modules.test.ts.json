@@ -1,5 +1,6 @@
 [
   "a failing start log closes the turn span and propagates the original error",
+  "console sessions expose event lookup without access to the underlying calendar",
   "exchange uses supplied duration and counts only verified readbacks",
   "model and tool parents follow each turn and only private telemetry is cleared",
   "offered changes ignore all moved events and touching intervals, preserving empty overlaps",
