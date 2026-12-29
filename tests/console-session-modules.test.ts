@@ -38,6 +38,15 @@ async function offer(session: ConsoleSession) {
   return {action: 'confirm', proposalId: plan.id, version: plan.version} as const;
 }
 
+test('console sessions expose event lookup without access to the underlying calendar', async () => {
+  const session = await fixture(() => {})();
+  expect(session).not.toHaveProperty('calendar');
+  const {event} = session.createEvent({
+    title: '手工日程', start: '2026-12-16T10:00:00+08:00', end: '2026-12-16T11:00:00+08:00',
+  });
+  expect(session.getEvent(event.id)).toEqual(event);
+});
+
 test('restart recovery after lost-read stays outside the next run diagnostic slice', async () => {
   const recovery: unknown[] = [];
   const open = fixture(entry => {

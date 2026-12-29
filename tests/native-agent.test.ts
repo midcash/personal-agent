@@ -7,6 +7,8 @@ import {join} from 'node:path';
 import {BACKGROUND_CONTEXT as ctx} from '@earendil-works/chord/context';
 import {fauxAssistantMessage, fauxToolCall, type FauxResponseFactory} from '@earendil-works/pi-ai/providers/faux';
 import {onTestFinished, test, vi} from 'vitest';
+import type {AgentCalendarPorts} from '../src/core/calendar.ts';
+import {bindCalendarActions} from '../src/control-plane/calendar-write.ts';
 import {runAgent} from '../src/control-plane/native-agent.ts';
 import {createPlanningSession} from '../src/control-plane/planning-session.ts';
 import {planningFixture} from '../src/adapters/console-model.ts';
@@ -24,6 +26,12 @@ function fixture(offlineResponse: FauxResponseFactory) {
         modelOptions: {offlineResponse, boundedPlanning: true},
       },
     );
+}
+
+function planningSession(host: Awaited<ReturnType<typeof startChronoMindHost>>, ports: AgentCalendarPorts) {
+  return createPlanningSession({
+    store: host.store, calendar: ports.reader, createActions: bindCalendarActions(ports), now: host.now, onReplay() {},
+  });
 }
 
 const call = (name: string, args = {}) => fauxAssistantMessage(fauxToolCall(name, args), {stopReason: 'toolUse'});
@@ -304,9 +312,9 @@ test.each([true, false])(
     })();
     const calendar = openLocalCalendar(':memory:');
     try {
-      const port = calendar.asAgentPort();
-      const reads = vi.spyOn(port, 'listEvents');
-      const session = createPlanningSession({store: host.store, calendar: port, now: host.now, onReplay() {}});
+      const ports = calendar.asAgentPorts();
+      const reads = vi.spyOn(ports.reader, 'listEvents');
+      const session = planningSession(host, ports);
       const runtime = {...host, model: host.fastModel};
       await session.receive('安排阅读', 'first', runtime);
       const meeting = calendar.createUserEvent({
@@ -364,7 +372,7 @@ test('native offer and suspend refresh calendar_state on the very next model req
   })();
   const calendar = openLocalCalendar(':memory:');
   try {
-    const session = createPlanningSession({store: host.store, calendar: calendar.asAgentPort(), now: host.now, onReplay() {}});
+    const session = planningSession(host, calendar.asAgentPorts());
     const runtime = {...host, model: host.fastModel};
     await session.receive('安排散步', 'offer', runtime);
     await session.receive('算了', 'suspend', runtime);
@@ -425,12 +433,7 @@ test.each([false, true])(
     const host = await fixture(() => steps.shift() ?? fauxAssistantMessage('意外的重试'))();
     const calendar = openLocalCalendar(':memory:');
     try {
-      const session = createPlanningSession({
-        store: host.store,
-        calendar: calendar.asAgentPort(),
-        now: host.now,
-        onReplay() {},
-      });
+      const session = planningSession(host, calendar.asAgentPorts());
       const runtime = {...host, model: host.fastModel};
       await session.receive('安排阅读', 'first', runtime);
       const original = host.store.latestPlan()!;
@@ -463,11 +466,11 @@ test('tool feedback preserves correctable errors but hides internal store failur
   })();
   const calendar = openLocalCalendar(':memory:');
   try {
-    const port = calendar.asAgentPort();
+    const ports = calendar.asAgentPorts();
     const meeting = calendar.createUserEvent({...op, locked: true}).event;
-    vi.spyOn(port, 'listEvents').mockReturnValueOnce([meeting]).mockReturnValueOnce([]);
+    vi.spyOn(ports.reader, 'listEvents').mockReturnValueOnce([meeting]).mockReturnValueOnce([]);
     vi.spyOn(host.store, 'savePlan').mockImplementationOnce(() => { throw new Error('Stale proposal'); });
-    const session = createPlanningSession({store: host.store, calendar: port, now: host.now, onReplay() {}});
+    const session = planningSession(host, ports);
     await session.receive('安排阅读', 'first', {...host, model: host.fastModel});
     assert.match(errors[0], /数量/);
     assert.match(errors[1], /冲突/);
@@ -493,12 +496,7 @@ test('list_events returns notes only when requested and omits empty notes', asyn
   try {
     calendar.createUserEvent({title: '阅读', start: window.start, end: tomorrowAt('15:00'), description: '原备注'});
     calendar.createUserEvent({title: '回顾', start: tomorrowAt('15:00'), end: window.end});
-    const session = createPlanningSession({
-      store: host.store,
-      calendar: calendar.asAgentPort(),
-      now: host.now,
-      onReplay() {},
-    });
+    const session = planningSession(host, calendar.asAgentPorts());
     await session.receive('查询并查看阅读的备注', 'notes', {...host, model: host.fastModel});
     const results = calls[2].messages.filter(m => m.role === 'toolResult');
     assert.equal(results.length, 2);

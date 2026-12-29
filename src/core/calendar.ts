@@ -98,29 +98,28 @@ export interface CalendarBatch extends ApprovedRequest {
   readonly changes: CalendarChange[];
 }
 
-type AgentCreateEventInput = ApprovedRequest & Omit<Extract<CalendarChange, {kind: 'create'}>, 'kind'>;
-
-interface AgentUpdateEventInput extends ApprovedRequest {
-  readonly id: string;
-  readonly title?: string;
-  readonly start?: string;
-  readonly end?: string;
-  readonly description?: string;
-  readonly expectedVersion: number;
-}
-
-/**
- * Minimal-privilege calendar port exposed to control-plane / Agent layers.
- * Only the server-side confirmation handler may apply changes. All writes require a receipt.
- * Agents cannot delete, restore, lock, or unlock events.
- */
-export interface AgentCalendarPort {
+export interface CalendarReader {
   listEvents(window: CalendarTimeWindow): LocalCalendarEvent[];
   getEvent(id: string): LocalCalendarEvent | undefined;
+}
+
+export interface CalendarCommitter {
   applyBatch(input: CalendarBatch): LocalCalendarEvent[];
-  readBatch(input: CalendarBatch): LocalCalendarEvent[] | undefined;
-  createEvent(input: AgentCreateEventInput): LocalCalendarEvent;
-  updateUnlockedEvent(input: AgentUpdateEventInput): LocalCalendarEvent;
+}
+
+// A commit result must never be assignable to a recovery read.
+export interface CalendarBatchReceipt {
+  readonly events: LocalCalendarEvent[];
+}
+
+export interface CalendarReconciler {
+  readBatch(input: CalendarBatch): CalendarBatchReceipt | undefined;
+}
+
+export interface AgentCalendarPorts {
+  readonly reader: CalendarReader;
+  readonly committer: CalendarCommitter;
+  readonly reconciler: CalendarReconciler;
 }
 
 /** Half-open interval overlap check: [aStart, aEnd) intersects [bStart, bEnd). */

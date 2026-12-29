@@ -1,5 +1,7 @@
 [
-  "LocalCalendar (SQLite unified persistent calendar) > AgentCalendarPort enforces least privilege, lock protection, soft-delete guard, and idempotency",
+  "LocalCalendar (SQLite unified persistent calendar) > approved batches enforce lock protection, soft-delete guard, and idempotency",
   "LocalCalendar (SQLite unified persistent calendar) > supports user CRUD, lock toggling, overlap detection, soft delete, and restore across restarts",
-  "SQLite reads complete titles and notes with embedded NUL on edit, restart, delete and restore"
+  "SQLite reads complete titles and notes with embedded NUL on edit, restart, delete and restore",
+  "local and console calendars expose three distinct minimal mutable ports",
+  "lost-read blocks only the next reconciliation, leaving reader and actual calendar unaffected"
 ]

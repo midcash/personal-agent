@@ -22,6 +22,7 @@ import type {
   Summary,
 } from '../../core/console-contracts.ts';
 import {DEFAULT_HARD_PREFERENCES, HardPreferencesSchema, SoftStyleMemorySchema} from '../../core/schemas.ts';
+import {bindCalendarActions} from '../../control-plane/calendar-write.ts';
 import {createPlanningSession} from '../../control-plane/planning-session.ts';
 import {startChronoMindHost, type ChronoMindHost} from '../host.ts';
 import {initialTime, type Scenario} from './scenarios.ts';
@@ -97,7 +98,8 @@ export async function openSession(options: OpenSessionOptions) {
   });
   const session = createPlanningSession({
     store,
-    calendar: simulator.port,
+    calendar: simulator.ports.reader,
+    createActions: bindCalendarActions(simulator.ports),
     now: currentNowMs,
     onReplay: observability.onReplay,
     onToolStart(name, readsNotes) {
@@ -316,7 +318,7 @@ export async function openSession(options: OpenSessionOptions) {
     serial,
     deliver,
     agenda,
-    calendar,
+    getEvent: calendar.getEvent,
     scenario,
     latest: store.latestPlan,
     arm: simulator.arm,

@@ -8,8 +8,9 @@ import {
   CalendarChangesSchema,
   findOverlappingEvents,
   intervalsOverlap,
-  type AgentCalendarPort,
+  type AgentCalendarPorts,
   type CalendarBatch,
+  type CalendarBatchReceipt,
   type LocalCalendarEvent,
 } from '../core/calendar.ts';
 import {DEFAULT_TIME_ZONE, currentTimeMs, instant, nowInDefaultZone, range} from '../core/calendar-time.ts';
@@ -112,7 +113,7 @@ export interface LocalCalendar {
   updateUserEvent(id: string, patch: UpdateUserEventInput): EventMutationResult;
   softDeleteEvent(id: string, expectedVersion?: number): LocalCalendarEvent;
   restoreEvent(id: string, expectedVersion?: number): EventMutationResult;
-  asAgentPort(): AgentCalendarPort;
+  asAgentPorts(): AgentCalendarPorts;
   close(): void;
 }
 
@@ -403,22 +404,15 @@ export function openLocalCalendar(dbPath: string, options: LocalCalendarOptions 
     });
   }
 
-  function asAgentPort(): AgentCalendarPort {
+  function asAgentPorts(): AgentCalendarPorts {
     return {
-      listEvents,
-      getEvent,
-      applyBatch,
-      readBatch: input => runTx(() => readReceipt(receiptFor(input)), 'BEGIN'),
-      createEvent({approval, idempotencyKey, ...fields}) {
-        return applyBatch({approval, idempotencyKey, changes: [{...fields, kind: 'create'}]})[0];
-      },
-      updateUnlockedEvent({approval, idempotencyKey, ...fields}) {
-        const current = getEvent(fields.id);
-        if (!current) throw new CalendarDomainError('not_found', '日程不存在');
-        return applyBatch({approval, idempotencyKey, changes: [{
-          ...fields, kind: 'update', title: fields.title ?? current.title, start: fields.start ?? current.start,
-          end: fields.end ?? current.end,
-        }]})[0];
+      reader: {getEvent, listEvents},
+      committer: {applyBatch},
+      reconciler: {
+        readBatch(input): CalendarBatchReceipt | undefined {
+          const events = runTx(() => readReceipt(receiptFor(input)), 'BEGIN');
+          return events && {events};
+        },
       },
     };
   }
@@ -431,7 +425,7 @@ export function openLocalCalendar(dbPath: string, options: LocalCalendarOptions 
     updateUserEvent,
     softDeleteEvent,
     restoreEvent,
-    asAgentPort,
+    asAgentPorts,
     close: () => db.close(),
   };
 }
