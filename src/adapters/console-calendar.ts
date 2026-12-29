@@ -25,7 +25,7 @@ export function consoleCalendar(dbPath: string, now?: () => number) {
       readBatch(input) {
         if (blockNextRead) {
           blockNextRead = false;
-          return undefined;
+          throw new Error('Simulated read failure');
         }
         return base.reconciler.readBatch(input);
       },

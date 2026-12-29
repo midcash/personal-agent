@@ -39,9 +39,9 @@ test('local and console calendars expose three distinct minimal mutable ports', 
         assert.equal(Object.getPrototypeOf(port), Object.prototype);
         assert.equal(Object.isFrozen(port), false);
       }
-      assert.deepEqual(Object.keys(reader).sort(), ['getEvent', 'listEvents']);
-      assert.deepEqual(Object.keys(committer), ['applyBatch']);
-      assert.deepEqual(Object.keys(reconciler), ['readBatch']);
+      assert.deepEqual(Reflect.ownKeys(reader), ['getEvent', 'listEvents']);
+      assert.deepEqual(Reflect.ownKeys(committer), ['applyBatch']);
+      assert.deepEqual(Reflect.ownKeys(reconciler), ['readBatch']);
     }
   } finally {
     simulator.close();
@@ -67,7 +67,7 @@ test('lost-read blocks only the next reconciliation, leaving reader and actual c
     assert.deepEqual(simulator.actual.asAgentPorts().reconciler.readBatch(batch), {events});
     assert.deepEqual(reader.listEvents({startIso: start, endIso: end}), events);
     assert.deepEqual(reader.getEvent(events[0].id), events[0]);
-    assert.equal(reconciler.readBatch(batch), undefined);
+    assert.throws(() => reconciler.readBatch(batch), /Simulated read failure/);
     assert.deepEqual(reconciler.readBatch(batch), {events});
   } finally {
     simulator.close();
