@@ -224,6 +224,69 @@ test('invalid parameters and unqueried updates leave the offered draft actionabl
   expect(f.store.latestPlan()?.status).toBe('done');
 });
 
+test('a failed revision keeps the existing offered draft actionable', async () => {
+  const {f, submit, decide} = planningFixture();
+  const original = f.offer(draft);
+  const revision = {
+    ...draft,
+    summary: '改期后的面试',
+    changes: [{...change, start: '2026-12-13T10:00:00+08:00', end: '2026-12-13T12:00:00+08:00'}],
+  };
+  f.simulator.actual.createUserEvent({
+    title: '冲突会议', start: revision.changes[0].start, end: revision.changes[0].end, locked: true,
+  });
+
+  await expect(submit(revision)).rejects.toThrow();
+  expect(f.store.latestPlan()).toEqual(original);
+
+  await decide('confirm');
+  expect(f.store.latestPlan()?.status).toBe('done');
+});
+
+test('a stale revision keeps the existing offered draft actionable', async () => {
+  const {f, run, ask, decide} = planningFixture();
+  const event = f.simulator.actual.createUserEvent({
+    title: '阅读', start: '2026-12-13T12:00:00+08:00', end: '2026-12-13T13:00:00+08:00', locked: false,
+  }).event;
+  const original = f.offer(draft);
+  let result: unknown;
+  run.mockImplementationOnce(async ({execute}) => {
+    execute('list_events', {start: event.start, end: event.end});
+    f.simulator.actual.updateUserEvent(event.id, {expectedVersion: event.version, title: '人工变更'});
+    try {
+      result = execute('submit_calendar_proposal', {
+        ...draft,
+        summary: '过期修改',
+        changes: [{kind: 'update', id: event.id, expectedVersion: event.version, title: '阅读',
+          start: event.start, end: event.end}],
+      });
+    } catch (error) {
+      result = error;
+    }
+    return '已处理';
+  });
+  await ask('调整草案');
+  expect(result).toBeInstanceOf(Error);
+  expect(f.store.latestPlan()).toEqual(original);
+
+  await decide('confirm');
+  expect(f.store.latestPlan()?.status).toBe('done');
+});
+
+test('a hard-limit revision keeps the existing offered draft actionable', async () => {
+  const {f, submit, decide} = planningFixture();
+  f.store.saveHardPreferences({...DEFAULT_HARD_PREFERENCES, dailyCapMinutes: 30, slotMaxMinutes: 120});
+  const originalChange = {...change, start: '2026-12-13T09:30:00+08:00', end: '2026-12-13T10:00:00+08:00'};
+  const original = f.offer({...draft, changes: [originalChange]});
+  const revision = {...draft, summary: '超出每日上限', changes: [{...change,
+    start: '2026-12-13T10:30:00+08:00', end: '2026-12-13T11:30:00+08:00'}]};
+
+  await expect(submit(revision)).rejects.toThrow();
+  expect(f.store.latestPlan()).toEqual(original);
+
+  await decide('confirm');
+  expect(f.store.latestPlan()?.status).toBe('done');
+});
 test('a previous turn’s event version cannot authorize an update or suspend the offered draft', async () => {
   const {f, run, ask, submit, decide} = planningFixture();
   const event = f.simulator.actual.createUserEvent({

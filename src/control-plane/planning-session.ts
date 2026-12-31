@@ -125,8 +125,7 @@ function createTurnTools({reader, offer, suspend, getProfile, turnTime, log, onT
             throw new ToolInputError('请先查询目标日程，使用本轮读取的 id 和 version。');
           }
         }
-        // A valid revision supersedes the old approval even if calendar checks later fail.
-        suspend();
+        // offer() validates the complete revision before invalidating the old proposal.
         const plan = offer(draft);
         proposal = plan.id;
         return {status: 'offered', version: plan.version, message: '尚未写入，请用户在卡片确认。'};
