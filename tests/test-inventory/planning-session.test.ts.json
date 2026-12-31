@@ -1,8 +1,11 @@
 [
   "a failed first reply still syncs the subsequent card confirmation after restart",
+  "a failed revision keeps the existing offered draft actionable",
+  "a hard-limit revision keeps the existing offered draft actionable",
   "a mismatched description alone keeps a committed proposal unresolved until readback agrees",
   "a new conversation skips old decisions and then syncs all changes beyond recent history",
   "a previous turn’s event version cannot authorize an update or suspend the offered draft",
+  "a stale revision keeps the existing offered draft actionable",
   "a user-supplied sync prefix stays inside the outer user message",
   "calendar_state and card updates escape tag boundaries without changing proposal text",
   "calendar_state distinguishes confirmed events from pending drafts across restarts",

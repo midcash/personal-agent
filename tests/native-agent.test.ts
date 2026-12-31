@@ -324,7 +324,7 @@ test.each([true, false])(
         end: at('16:00'),
       }).event;
       await session.receive('推迟一小时', 'second', runtime);
-      assert.equal(host.store.latestPlan()?.status, 'suspended');
+      assert.equal(host.store.latestPlan()?.status, 'offered');
       assert.equal(host.store.listPlans().length, 1);
       const revision = await session.receive('那就改到16点', 'third', runtime);
       assert.equal(revision?.text, '已修订');
